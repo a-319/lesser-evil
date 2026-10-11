@@ -8,12 +8,16 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build.VERSION
 import android.os.Looper
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.RequiresApi
+import androidx.annotation.StringRes
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,11 +26,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyItemScope
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -54,6 +60,9 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -62,6 +71,8 @@ import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme.colorScheme
 import androidx.compose.material3.MaterialTheme.typography
+import androidx.compose.material3.MenuAnchorType
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
@@ -95,14 +106,19 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -116,6 +132,7 @@ import lesser.evil.MyViewModel
 import lesser.evil.Privilege
 import lesser.evil.R
 import lesser.evil.adaptiveInsets
+import lesser.evil.fabInsetsPadding
 import lesser.evil.parsePackageNames
 import lesser.evil.showOperationResultToast
 import lesser.evil.ui.DisabledAlpha
@@ -141,11 +158,14 @@ val String.isValidPackageName
 
 @Composable
 fun LazyItemScope.ApplicationItem(
-    info: AppInfo, enabled: Boolean = true, onClear: () -> Unit
+    // enabled says whether the entry is this profile's to take off the list; opening it is a
+    // different question, so a row that cannot be cleared can still be tapped
+    info: AppInfo, onClick: (() -> Unit)? = null, enabled: Boolean = true, onClear: () -> Unit
 ) {
     Row(
         Modifier
             .fillMaxWidth()
+            .then(if (onClick == null) Modifier else Modifier.clickable(onClick = onClick))
             .padding(horizontal = 8.dp, vertical = 6.dp)
             .animateItem()
             .alpha(if (enabled) 1F else DisabledAlpha),
@@ -202,13 +222,28 @@ fun ApplicationsFeaturesScreen(onNavigateUp: () -> Unit, onNavigate: (Any) -> Un
         Modifier.nestedScroll(sb.nestedScrollConnection),
         topBar = {
             LargeTopAppBar(
-                { Text(stringResource(R.string.applications)) },
-                navigationIcon = { NavIcon(onNavigateUp) },
-                actions = {
-                    IconButton(onSwitchView) {
-                        Icon(painterResource(R.drawable.android_fill0), null)
+                {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            stringResource(R.string.applications),
+                            Modifier.weight(1F, false), maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        // The way to the application list sits by the title, as a button
+                        FilledTonalButton(
+                            onSwitchView, Modifier.padding(start = 12.dp),
+                            contentPadding = ButtonDefaults.TextButtonContentPadding
+                        ) {
+                            Icon(
+                                painterResource(R.drawable.android_fill0), null,
+                                Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.app_list), style = typography.labelLarge)
+                        }
                     }
                 },
+                navigationIcon = { NavIcon(onNavigateUp) },
                 scrollBehavior = sb
             )
         },
@@ -229,6 +264,9 @@ fun ApplicationsFeaturesScreen(onNavigateUp: () -> Unit, onNavigate: (Any) -> Un
                 FunctionItem(R.string.disable_user_control, icon = R.drawable.do_not_touch_fill0) { onNavigate(DisableUserControl) }
             }
             FunctionItem(R.string.permissions, icon = R.drawable.shield_fill0) { onNavigate(PermissionsManager()) }
+            FunctionItem(R.string.add_managed_configuration, icon = R.drawable.description_fill0) {
+                onNavigate(ManualConfigurations(emptyList()))
+            }
             if(VERSION.SDK_INT >= 28) {
                 FunctionItem(R.string.disable_metered_data, icon = R.drawable.money_off_fill0) { onNavigate(DisableMeteredData) }
             }
@@ -344,6 +382,10 @@ fun ApplicationDetailsScreen(
             FunctionItem(R.string.managed_configuration, icon = R.drawable.description_fill0) {
                 onNavigate(ManagedConfiguration(packageName))
             }
+        } else {
+            FunctionItem(R.string.add_managed_configuration, icon = R.drawable.description_fill0) {
+                onNavigate(ManualConfiguration(packageName))
+            }
         }
         if(VERSION.SDK_INT >= 28) FunctionItem(R.string.clear_app_storage, icon = R.drawable.mop_fill0) { dialog = 1 }
         FunctionItem(R.string.uninstall, icon = R.drawable.delete_fill0) { dialog = 2 }
@@ -357,6 +399,154 @@ fun ApplicationDetailsScreen(
     }
 }
 
+@Serializable data class ApplicationsDetails(val packages: List<String>)
+
+/** The functions of [ApplicationDetailsScreen], applied to every selected app at once */
+@Composable
+fun ApplicationsDetailsScreen(
+    param: ApplicationsDetails, vm: MyViewModel, onNavigateUp: () -> Unit,
+    onNavigate: (Any) -> Unit
+) {
+    val packages = param.packages
+    val privilege by Privilege.status.collectAsStateWithLifecycle()
+    val status by vm.appsStatus.collectAsStateWithLifecycle()
+    var dialog by rememberSaveable { mutableIntStateOf(0) } // 1: clear storage, 2: uninstall
+    val apps = remember(packages) { packages.map { vm.getAppInfo(it) } }
+    val appList = remember(apps) {
+        apps.take(10).joinToString(", ") { it.label } + if (apps.size > 10) "…" else ""
+    }
+    LaunchedEffect(Unit) {
+        vm.getAppsStatus(packages)
+    }
+    MySmallTitleScaffold(R.string.place_holder, onNavigateUp, 0.dp) {
+        Column(Modifier
+            .align(Alignment.CenterHorizontally)
+            .padding(top = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                // The last spot becomes a plus once there are more apps than fit in the row
+                val shown = if (apps.size > 6) 5 else apps.size
+                apps.take(shown).forEach {
+                    Image(rememberDrawablePainter(it.icon), null,
+                        Modifier.padding(horizontal = 3.dp).size(40.dp))
+                }
+                if (apps.size > shown) Icon(
+                    Icons.Default.Add, null,
+                    Modifier.padding(horizontal = 3.dp).size(40.dp)
+                )
+            }
+            Text(
+                stringResource(R.string.selected_apps_count, packages.size),
+                Modifier.padding(top = 8.dp, bottom = 8.dp)
+            )
+        }
+        FunctionItem(R.string.permissions, icon = R.drawable.shield_fill0) {
+            onNavigate(MultiplePermissions(packages))
+        }
+        if(VERSION.SDK_INT >= 24) SwitchItem(
+            R.string.suspend, icon = R.drawable.block_fill0, state = status.suspend,
+            onCheckedChange = { vm.adSetPackagesSuspended(packages, it) }
+        )
+        SwitchItem(
+            R.string.hide, icon = R.drawable.visibility_off_fill0, state = status.hide,
+            onCheckedChange = { vm.adSetPackagesHidden(packages, it) }
+        )
+        SwitchItem(
+            R.string.block_uninstall, icon = R.drawable.delete_forever_fill0,
+            state = status.uninstallBlocked,
+            onCheckedChange = { vm.adSetPackagesUb(packages, it) }
+        )
+        if(VERSION.SDK_INT >= 30) SwitchItem(
+            R.string.disable_user_control, icon = R.drawable.do_not_touch_fill0,
+            state = status.userControlDisabled,
+            onCheckedChange = { vm.adSetPackagesUcd(packages, it) }
+        )
+        if(VERSION.SDK_INT >= 28) SwitchItem(
+            R.string.disable_metered_data, icon = R.drawable.money_off_fill0,
+            state = status.meteredDataDisabled,
+            onCheckedChange = { vm.adSetPackagesMdd(packages, it) }
+        )
+        if(privilege.device && VERSION.SDK_INT >= 28) SwitchItem(
+            R.string.keep_after_uninstall, icon = R.drawable.delete_fill0,
+            state = status.keepUninstalled,
+            onCheckedChange = { vm.adSetPackagesKu(packages, it) }
+        )
+        FunctionItem(R.string.add_managed_configuration, icon = R.drawable.description_fill0) {
+            onNavigate(ManualConfigurations(packages))
+        }
+        if(VERSION.SDK_INT >= 28) FunctionItem(R.string.clear_app_storage, icon = R.drawable.mop_fill0) { dialog = 1 }
+        FunctionItem(R.string.uninstall, icon = R.drawable.delete_fill0) { dialog = 2 }
+        Notes(R.string.info_multiple_apps, HorizontalPadding)
+        Spacer(Modifier.height(BottomPadding))
+    }
+    if(dialog == 1 && VERSION.SDK_INT >= 28) MultipleAppsActionDialog(
+        R.string.clear_app_storage,
+        stringResource(R.string.clear_apps_storage_confirmation, packages.size, appList),
+        { onDone -> vm.clearAppsData(packages) { onDone(it) } }
+    ) { dialog = 0 }
+    if(dialog == 2) MultipleAppsActionDialog(
+        R.string.uninstall,
+        stringResource(R.string.uninstall_apps_confirmation, packages.size, appList),
+        { onDone -> vm.uninstallPackages(packages) { onDone(it) } }
+    ) { done ->
+        dialog = 0
+        if (done) onNavigateUp()
+    }
+}
+
+/**
+ * Warns about what is about to happen to the selected apps, runs [action] once confirmed and
+ * reports back how many of them it failed for. [onClose] tells whether the action ran.
+ */
+@Composable
+private fun MultipleAppsActionDialog(
+    @StringRes title: Int, warning: String, action: (onDone: (Int) -> Unit) -> Unit,
+    onClose: (Boolean) -> Unit
+) {
+    var running by rememberSaveable { mutableStateOf(false) }
+    var failed by rememberSaveable { mutableStateOf<Int?>(null) }
+    AlertDialog(
+        title = { Text(stringResource(title)) },
+        text = {
+            Column {
+                val count = failed
+                Text(
+                    if (count == null) warning
+                    else stringResource(R.string.failed_apps_count, count)
+                )
+                if (running) LinearProgressIndicator(Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp))
+            }
+        },
+        confirmButton = {
+            TextButton(
+                {
+                    if (failed != null) {
+                        onClose(true)
+                    } else {
+                        running = true
+                        action {
+                            running = false
+                            if (it == 0) onClose(true) else failed = it
+                        }
+                    }
+                },
+                enabled = !running,
+                colors = ButtonDefaults.textButtonColors(contentColor = colorScheme.error)
+            ) {
+                Text(stringResource(R.string.confirm))
+            }
+        },
+        dismissButton = {
+            if (failed == null) TextButton({ onClose(false) }, enabled = !running) {
+                Text(stringResource(R.string.cancel))
+            }
+        },
+        onDismissRequest = {},
+        properties = DialogProperties(false, false)
+    )
+}
+
 @Serializable object Suspend
 
 @Serializable object Hide
@@ -365,39 +555,227 @@ fun ApplicationDetailsScreen(
 
 @Serializable object DisableUserControl
 
+/** A caption that opens a section of a list */
+@Composable
+fun SectionHeader(@StringRes title: Int) {
+    HorizontalDivider(Modifier.padding(top = 4.dp))
+    Text(
+        stringResource(title).uppercase(), Modifier.padding(HorizontalPadding, 12.dp),
+        color = colorScheme.primary, style = typography.labelLarge, fontWeight = FontWeight.Bold
+    )
+}
+
+/**
+ * The groups menu every screen that collects packages carries: picking a group hands over its
+ * applications, to add to the list or to take out of it.
+ */
+@Composable
+fun AppGroupsMenu(
+    appGroups: StateFlow<List<AppGroup>>, autoAppGroups: StateFlow<List<AutoAppGroup>>,
+    navigateToGroups: () -> Unit, onPick: (List<String>, Boolean) -> Unit
+) {
+    val groups by appGroups.collectAsStateWithLifecycle()
+    val autoGroups by autoAppGroups.collectAsStateWithLifecycle()
+    val allGroups = selectableGroups(groups, autoGroups)
+    var expand by remember { mutableStateOf(false) }
+    var selectedGroup by remember { mutableStateOf<SelectableAppGroup?>(null) }
+    Box {
+        IconButton({ expand = true }) {
+            Icon(Icons.Default.MoreVert, null)
+        }
+        DropdownMenu(expand, { expand = false }) {
+            allGroups.forEach { group ->
+                DropdownMenuItem(
+                    { Text("(${group.apps.size}) ${group.name}") },
+                    {
+                        selectedGroup = group
+                        expand = false
+                    },
+                    leadingIcon = {
+                        if (group.auto) Icon(painterResource(R.drawable.tune_fill0), null)
+                    }
+                )
+            }
+            if (allGroups.isNotEmpty()) HorizontalDivider()
+            DropdownMenuItem(
+                { Text(stringResource(R.string.manage_app_groups)) },
+                {
+                    navigateToGroups()
+                    expand = false
+                }
+            )
+        }
+    }
+    val picked = selectedGroup
+    if (picked != null) AlertDialog(
+        text = {
+            Column {
+                Text(picked.name, style = typography.titleLarge)
+                Spacer(Modifier.height(6.dp))
+                Button({
+                    onPick(picked.apps, true)
+                    selectedGroup = null
+                }) {
+                    Text(stringResource(R.string.add_to_list))
+                }
+                Button({
+                    onPick(picked.apps, false)
+                    selectedGroup = null
+                }) {
+                    Text(stringResource(R.string.remove_from_list))
+                }
+            }
+        },
+        confirmButton = {
+            TextButton({ selectedGroup = null }) {
+                Text(stringResource(R.string.cancel))
+            }
+        },
+        onDismissRequest = { selectedGroup = null }
+    )
+}
+
+/** The apps a setting was applied to, each with the X that takes it off again */
+fun LazyListScope.appliedApps(
+    apps: List<AppInfo>, onOpen: (String) -> Unit, onRemove: (String) -> Unit
+) {
+    if (apps.isEmpty()) return
+    item {
+        SectionHeader(R.string.applied_apps)
+        Text(
+            stringResource(R.string.applied_apps_hint),
+            Modifier.padding(HorizontalPadding, 0.dp, HorizontalPadding, 8.dp),
+            color = colorScheme.onSurfaceVariant, style = typography.bodySmall
+        )
+    }
+    items(apps, { "applied:" + it.name }) {
+        ApplicationItem(it, { onOpen(it.name) }) { onRemove(it.name) }
+    }
+}
+
+/**
+ * The package field with its add button: what is typed needs the button, what is picked from the
+ * application list is added as soon as the picker hands it back.
+ */
+@Composable
+fun AddPackagesField(
+    chosenPackage: Channel<String>, onChoosePackage: () -> Unit, current: List<String>,
+    onAdd: (List<String>) -> Unit
+) {
+    var input by rememberSaveable { mutableStateOf("") }
+    val inputPackages = parsePackageNames(input)
+    LaunchedEffect(Unit) {
+        val chosen = parsePackageNames(chosenPackage.receive()).filter { it !in current }
+        if (chosen.isNotEmpty()) onAdd(chosen)
+    }
+    PackageNameTextField(input, onChoosePackage, Modifier.padding(HorizontalPadding, 8.dp)) {
+        input = it
+    }
+    Button(
+        {
+            onAdd(inputPackages.filter { it !in current })
+            input = ""
+        },
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = HorizontalPadding)
+            .padding(bottom = 10.dp),
+        inputPackages.isNotEmpty() && inputPackages.none { it in current }
+    ) {
+        Text(stringResource(R.string.add))
+    }
+}
+
 @Serializable data class PermissionsManager(val packageName: String? = null)
 
 @Composable
 fun PermissionsManagerScreen(
-    packagePermissions: MutableStateFlow<Map<String, Int>>, getPackagePermissions: (String) -> Unit,
-    setPackagePermission: (String, String, Int) -> Boolean, onNavigateUp: () -> Unit,
-    param: PermissionsManager, chosenPackage: Channel<String>, onChoosePackage: () -> Unit
+    packagePermissions: MutableStateFlow<Map<String, Int>>,
+    getPackagePermissions: (List<String>) -> Unit,
+    setPackagePermission: (List<String>, String, Int) -> Boolean, getAppInfo: (String) -> AppInfo,
+    appliedApps: StateFlow<List<AppInfo>>, getAppliedApps: () -> Unit,
+    removeApplied: (String) -> Unit, appGroups: StateFlow<List<AppGroup>>,
+    autoAppGroups: StateFlow<List<AutoAppGroup>>, refreshAutoGroups: () -> Unit,
+    navigateToGroups: () -> Unit, onNavigateUp: () -> Unit, param: PermissionsManager,
+    chosenPackage: Channel<String>, onChoosePackage: () -> Unit
+) = PermissionsContent(
+    listOfNotNull(param.packageName), packagePermissions, getPackagePermissions,
+    setPackagePermission, getAppInfo, appliedApps, getAppliedApps, removeApplied, appGroups,
+    autoAppGroups, refreshAutoGroups, navigateToGroups, param.packageName == null,
+    chosenPackage, onChoosePackage, onNavigateUp
+)
+
+@Serializable data class MultiplePermissions(val packages: List<String>)
+
+/** The permissions of several apps at once: a state is shown only when they all share it */
+@Composable
+fun MultiplePermissionsScreen(
+    param: MultiplePermissions, packagePermissions: MutableStateFlow<Map<String, Int>>,
+    getPackagePermissions: (List<String>) -> Unit,
+    setPackagePermission: (List<String>, String, Int) -> Boolean, getAppInfo: (String) -> AppInfo,
+    appliedApps: StateFlow<List<AppInfo>>, getAppliedApps: () -> Unit,
+    removeApplied: (String) -> Unit, appGroups: StateFlow<List<AppGroup>>,
+    autoAppGroups: StateFlow<List<AutoAppGroup>>, refreshAutoGroups: () -> Unit,
+    navigateToGroups: () -> Unit, chosenPackage: Channel<String>, onChoosePackage: () -> Unit,
+    onNavigateUp: () -> Unit
+) = PermissionsContent(
+    param.packages, packagePermissions, getPackagePermissions, setPackagePermission, getAppInfo,
+    appliedApps, getAppliedApps, removeApplied, appGroups, autoAppGroups, refreshAutoGroups,
+    navigateToGroups, true, chosenPackage, onChoosePackage, onNavigateUp
+)
+
+@Composable
+private fun PermissionsContent(
+    initialPackages: List<String>, packagePermissions: MutableStateFlow<Map<String, Int>>,
+    getPackagePermissions: (List<String>) -> Unit,
+    setPackagePermission: (List<String>, String, Int) -> Boolean, getAppInfo: (String) -> AppInfo,
+    appliedApps: StateFlow<List<AppInfo>>, getAppliedApps: () -> Unit,
+    removeApplied: (String) -> Unit, appGroups: StateFlow<List<AppGroup>>,
+    autoAppGroups: StateFlow<List<AutoAppGroup>>, refreshAutoGroups: () -> Unit,
+    navigateToGroups: () -> Unit, canAddPackages: Boolean, chosenPackage: Channel<String>,
+    onChoosePackage: () -> Unit, onNavigateUp: () -> Unit
 ) {
-    val packageNameParam = param.packageName
     val privilege by Privilege.status.collectAsStateWithLifecycle()
-    var packageName by rememberSaveable { mutableStateOf(packageNameParam ?: "") }
     var selectedPermission by rememberSaveable { mutableIntStateOf(-1) }
     val permissions by packagePermissions.collectAsStateWithLifecycle()
+    val packages = rememberSaveable { mutableStateListOf(*initialPackages.toTypedArray()) }
+    val applied by appliedApps.collectAsStateWithLifecycle()
+    val listState = rememberLazyListState()
+    val coroutine = rememberCoroutineScope()
+    /** An applied app replaces the list of this screen, which scrolls back up to it */
+    fun openApp(name: String) {
+        packages.clear()
+        packages += name
+        coroutine.launch { listState.animateScrollToItem(0) }
+    }
+    LaunchedEffect(packages.toList()) {
+        getPackagePermissions(packages)
+    }
     LaunchedEffect(Unit) {
-        packageName = chosenPackage.receive()
+        getAppliedApps()
+        refreshAutoGroups()
     }
-    LaunchedEffect(packageName) {
-        getPackagePermissions(packageName)
-    }
-    MyLazyScaffold(R.string.permissions, onNavigateUp) {
+    MyLazyScaffold(R.string.permissions, onNavigateUp, {
+        AppGroupsMenu(appGroups, autoAppGroups, navigateToGroups) { apps, add ->
+            if (add) packages += apps.filter { it !in packages } else packages -= apps
+        }
+    }, listState) {
         item {
-            if(packageNameParam == null) {
-                PackageNameTextField(packageName, onChoosePackage,
-                    Modifier.padding(HorizontalPadding, 8.dp)) { packageName = it }
-                Spacer(Modifier.padding(vertical = 4.dp))
-            }
+            if (packages.size > 1) Notes(R.string.info_multiple_apps, HorizontalPadding)
+            if (applied.isNotEmpty()) Notes(R.string.info_applied_apps, HorizontalPadding)
+        }
+        items(packages.map { getAppInfo(it) }, { it.name }) {
+            ApplicationItem(it) { packages -= it.name }
+        }
+        if (canAddPackages) item {
+            AddPackagesField(chosenPackage, onChoosePackage, packages) { packages += it }
         }
         itemsIndexed(runtimePermissions, { _, it -> it.id }) { index, it ->
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable {
+                    .clickable(packages.isNotEmpty()) {
                         selectedPermission = index
                     }
                     .padding(8.dp)
@@ -415,6 +793,7 @@ fun PermissionsManagerScreen(
                 }
             }
         }
+        appliedApps(applied, ::openApp, removeApplied)
         item {
             Spacer(Modifier.height(BottomPadding))
         }
@@ -422,7 +801,7 @@ fun PermissionsManagerScreen(
     if(selectedPermission != -1) {
         val permission = runtimePermissions[selectedPermission]
         fun changeState(state: Int) {
-            val result = setPackagePermission(packageName, permission.id, state)
+            val result = setPackagePermission(packages, permission.id, state)
             if (result) selectedPermission = -1
         }
         @Composable
@@ -468,24 +847,52 @@ fun PermissionsManagerScreen(
 @Composable
 fun ClearAppStorageScreen(
     chosenPackage: Channel<String>, onChoosePackage: () -> Unit,
-    onClear: (String, (Boolean) -> Unit) -> Unit, onNavigateUp: () -> Unit
+    onClear: (List<String>, (Int) -> Unit) -> Unit, getAppInfo: (String) -> AppInfo,
+    onNavigateUp: () -> Unit
+) = PackagesActionScreen(
+    R.string.clear_app_storage, R.string.clear, R.string.clear_apps_storage_confirmation,
+    chosenPackage, onChoosePackage, getAppInfo, onClear, onNavigateUp
+)
+
+/**
+ * Collects applications the way the other screens do and runs one action over all of them,
+ * behind a dialog that names them first.
+ */
+@Composable
+private fun PackagesActionScreen(
+    @StringRes title: Int, @StringRes action: Int, @StringRes warning: Int,
+    chosenPackage: Channel<String>, onChoosePackage: () -> Unit, getAppInfo: (String) -> AppInfo,
+    onRun: (List<String>, (Int) -> Unit) -> Unit, onNavigateUp: () -> Unit
 ) {
+    val packages = rememberSaveable { mutableStateListOf<String>() }
     var dialog by rememberSaveable { mutableStateOf(false) }
-    var packageName by rememberSaveable { mutableStateOf("") }
-    LaunchedEffect(Unit) {
-        packageName = chosenPackage.receive()
-    }
-    MyScaffold(R.string.clear_app_storage, onNavigateUp) {
-        PackageNameTextField(packageName, onChoosePackage,
-            Modifier.padding(vertical = 8.dp)) { packageName = it }
-        Button(
-            { dialog = true },
-            Modifier.fillMaxWidth()
-        ) {
-            Text(stringResource(R.string.clear))
+    val apps = packages.map { getAppInfo(it) }
+    val appList = apps.take(10).joinToString(", ") { it.label } + if (apps.size > 10) "…" else ""
+    MyLazyScaffold(title, onNavigateUp) {
+        items(apps, { it.name }) {
+            ApplicationItem(it) { packages -= it.name }
+        }
+        item {
+            AddPackagesField(chosenPackage, onChoosePackage, packages) { packages += it }
+            Button(
+                { dialog = true },
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = HorizontalPadding),
+                packages.isNotEmpty()
+            ) {
+                Text(stringResource(action))
+            }
+            Spacer(Modifier.height(BottomPadding))
         }
     }
-    if(dialog) ClearAppStorageDialog(packageName, onClear) { dialog = false }
+    if (dialog) MultipleAppsActionDialog(
+        action, stringResource(warning, packages.size, appList),
+        { onDone -> onRun(packages.toList(), onDone) }
+    ) { done ->
+        dialog = false
+        if (done) packages.clear()
+    }
 }
 
 @RequiresApi(28)
@@ -532,28 +939,12 @@ private fun ClearAppStorageDialog(
 @Composable
 fun UninstallAppScreen(
     chosenPackage: Channel<String>, onChoosePackage: () -> Unit,
-    onUninstall: (String, (String?) -> Unit) -> Unit, onNavigateUp: () -> Unit
-) {
-    var dialog by rememberSaveable { mutableStateOf(false) }
-    var packageName by rememberSaveable { mutableStateOf("") }
-    LaunchedEffect(Unit) {
-        packageName = chosenPackage.receive()
-    }
-    MyScaffold(R.string.uninstall_app, onNavigateUp) {
-        PackageNameTextField(packageName, onChoosePackage,
-            Modifier.padding(vertical = 8.dp)) { packageName = it }
-        Button(
-            { dialog = true },
-            Modifier.fillMaxWidth()
-        ) {
-            Text(stringResource(R.string.uninstall))
-        }
-    }
-    if(dialog) UninstallAppDialog(packageName, onUninstall) {
-        packageName = ""
-        dialog = false
-    }
-}
+    onUninstall: (List<String>, (Int) -> Unit) -> Unit, getAppInfo: (String) -> AppInfo,
+    onNavigateUp: () -> Unit
+) = PackagesActionScreen(
+    R.string.uninstall_app, R.string.uninstall, R.string.uninstall_apps_confirmation,
+    chosenPackage, onChoosePackage, getAppInfo, onUninstall, onNavigateUp
+)
 
 @Composable
 private fun UninstallAppDialog(
@@ -646,7 +1037,9 @@ fun CredentialManagerPolicyScreen(
     var input by rememberSaveable { mutableStateOf("") }
     val inputPackages = parsePackageNames(input)
     LaunchedEffect(Unit) {
-        input = chosenPackage.receive()
+        // Apps picked from the list are added right away, only typing needs the button
+        val chosen = parsePackageNames(chosenPackage.receive())
+        if (chosen.isNotEmpty()) setCmPackage(chosen, true)
     }
     MyLazyScaffold(R.string.credential_manager_policy, onNavigateUp) {
         item {
@@ -673,7 +1066,8 @@ fun CredentialManagerPolicyScreen(
                             setCmPackage(inputPackages, true)
                             input = ""
                         },
-                        Modifier.fillMaxWidth()
+                        Modifier.fillMaxWidth(),
+                        inputPackages.isNotEmpty()
                     ) {
                         Text(stringResource(R.string.add))
                     }
@@ -710,7 +1104,9 @@ fun PermittedAsAndImPackages(
     val inputPackages = parsePackageNames(input)
     var allowAll by rememberSaveable { mutableStateOf(getPackages()) }
     LaunchedEffect(Unit) {
-        input = chosenPackage.receive()
+        // Apps picked from the list are added right away, only typing needs the button
+        val chosen = parsePackageNames(chosenPackage.receive())
+        if (chosen.isNotEmpty()) setPackage(chosen, true)
     }
     MyLazyScaffold(title, onNavigateUp) {
         item {
@@ -730,7 +1126,8 @@ fun PermittedAsAndImPackages(
                     },
                     Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = HorizontalPadding)
+                        .padding(horizontal = HorizontalPadding),
+                    inputPackages.isNotEmpty()
                 ) {
                     Text(stringResource(R.string.add))
                 }
@@ -818,24 +1215,26 @@ fun PackageFunctionScreen(
     title: Int, packagesState: MutableStateFlow<List<AppInfo>>, onGet: () -> Unit,
     onSet: (List<String>, Boolean) -> Unit, onNavigateUp: () -> Unit,
     chosenPackage: Channel<String>, onChoosePackage: () -> Unit,
-    navigateToGroups: () -> Unit, appGroups: StateFlow<List<AppGroup>>, notes: Int? = null,
+    navigateToGroups: () -> Unit, appGroups: StateFlow<List<AppGroup>>,
+    autoAppGroups: StateFlow<List<AutoAppGroup>>, refreshAutoGroups: () -> Unit,
+    notes: Int? = null,
     /** Whether a listed package is not this profile's to take off the list */
     locked: (String) -> Boolean = { false },
     /** Whether nothing may be added to the list at all */
     addLocked: Boolean = false
 ) {
     val context = LocalContext.current
-    val groups by appGroups.collectAsStateWithLifecycle()
     val packages by packagesState.collectAsStateWithLifecycle()
     var input by rememberSaveable { mutableStateOf("") }
     val inputPackages = parsePackageNames(input)
-    var dialog by remember { mutableStateOf(false) }
-    var selectedGroup by remember { mutableStateOf<AppGroup?>(null) }
     val snackbar = remember { SnackbarHostState() }
     val coroutine = rememberCoroutineScope()
     LaunchedEffect(Unit) {
         onGet()
-        input = chosenPackage.receive()
+        refreshAutoGroups()
+        // Apps picked from the list are added right away, only typing needs the button
+        val chosen = parsePackageNames(chosenPackage.receive())
+        if (chosen.isNotEmpty()) onSet(chosen, true)
     }
     Scaffold(
         topBar = {
@@ -843,34 +1242,7 @@ fun PackageFunctionScreen(
                 { Text(stringResource(title)) },
                 navigationIcon = { NavIcon(onNavigateUp) },
                 actions = {
-                    var expand by remember { mutableStateOf(false) }
-                    Box {
-                        IconButton({
-                            expand = true
-                        }) {
-                            Icon(Icons.Default.MoreVert, null)
-                        }
-                        DropdownMenu(expand, { expand = false }) {
-                            groups.forEach {
-                                DropdownMenuItem(
-                                    { Text("(${it.apps.size}) ${it.name}") },
-                                    {
-                                        selectedGroup = it
-                                        dialog = true
-                                        expand = false
-                                    }
-                                )
-                            }
-                            if (groups.isNotEmpty()) HorizontalDivider()
-                            DropdownMenuItem(
-                                { Text(stringResource(R.string.manage_app_groups)) },
-                                {
-                                    navigateToGroups()
-                                    expand = false
-                                }
-                            )
-                        }
-                    }
+                    AppGroupsMenu(appGroups, autoAppGroups, navigateToGroups, onSet)
                 }
             )
         },
@@ -906,7 +1278,8 @@ fun PackageFunctionScreen(
                         .fillMaxWidth()
                         .padding(horizontal = HorizontalPadding)
                         .padding(bottom = 10.dp),
-                    !addLocked && packages.none { it.name in inputPackages }
+                    !addLocked && inputPackages.isNotEmpty() &&
+                            packages.none { it.name in inputPackages }
                 ) {
                     Text(stringResource(R.string.add))
                 }
@@ -915,32 +1288,6 @@ fun PackageFunctionScreen(
             }
         }
     }
-    if (dialog) AlertDialog(
-        text = {
-            Column {
-                Text(selectedGroup!!.name, style = typography.titleLarge)
-                Spacer(Modifier.height(6.dp))
-                Button({
-                    onSet(selectedGroup!!.apps, true)
-                    dialog = false
-                }) {
-                    Text(stringResource(R.string.add_to_list))
-                }
-                Button({
-                    onSet(selectedGroup!!.apps, false)
-                    dialog = false
-                }) {
-                    Text(stringResource(R.string.remove_from_list))
-                }
-            }
-        },
-        confirmButton = {
-            TextButton({ dialog = false }) {
-                Text(stringResource(R.string.cancel))
-            }
-        },
-        onDismissRequest = { dialog = false }
-    )
 }
 
 @Serializable
@@ -950,15 +1297,37 @@ class AppGroup(
     val id: Int, override val name: String, override val apps: List<String>
 ) : BasicAppGroup(name, apps)
 
+/**
+ * A group created automatically from the apps a policy was applied to (hidden, suspended...).
+ * [title] is a string resource, the group itself is never stored - it always mirrors the policy.
+ */
+class AutoAppGroup(@StringRes val title: Int, val apps: List<String>)
+
+/** A group that can be picked from a list: either a stored [AppGroup] or an [AutoAppGroup] */
+class SelectableAppGroup(
+    val name: String, val apps: List<String>, val auto: Boolean, val id: Int? = null
+)
+
+/** The stored groups followed by the automatic ones, ready to be displayed */
+@Composable
+fun selectableGroups(
+    groups: List<AppGroup>, autoGroups: List<AutoAppGroup>
+): List<SelectableAppGroup> =
+    groups.map { SelectableAppGroup(it.name, it.apps, false, it.id) } +
+            autoGroups.map { SelectableAppGroup(stringResource(it.title), it.apps, true) }
+
 @Serializable object ManageAppGroups
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ManageAppGroupsScreen(
-    appGroups: StateFlow<List<AppGroup>>, exportData: (Uri) -> Unit, importData: (Uri) -> Unit,
+    appGroups: StateFlow<List<AppGroup>>, autoAppGroups: StateFlow<List<AutoAppGroup>>,
+    refreshAutoGroups: () -> Unit, exportData: (Uri) -> Unit, importData: (Uri) -> Unit,
     navigateToEditScreen: (Int?, String, List<String>) -> Unit, navigateUp: () -> Unit
 ) {
     val groups by appGroups.collectAsStateWithLifecycle()
+    val autoGroups by autoAppGroups.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { refreshAutoGroups() }
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
     ) {
@@ -1015,24 +1384,86 @@ fun ManageAppGroupsScreen(
             }
         }
     ) { paddingValues ->
-        LazyColumn(Modifier.padding(paddingValues)) {
-            items(groups, { it.id }) {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            navigateToEditScreen(it.id, it.name, it.apps)
+        AppGroupsList(groups, autoGroups, navigateToEditScreen, Modifier.padding(paddingValues))
+    }
+}
+
+/** The keys [AppGroupsList] identifies its groups by, so a selection can name them too */
+fun appGroupKey(group: AppGroup) = "stored:${group.id}"
+fun autoAppGroupKey(group: AutoAppGroup) = "auto:${group.title}"
+
+/**
+ * The groups of [ManageAppGroupsScreen], also shown by the groups tab of the app chooser.
+ * When [onSelect] is given the groups can be selected the same way applications are: a long
+ * press starts the selection, a tap adds or removes a group while one is running.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun AppGroupsList(
+    groups: List<AppGroup>, autoGroups: List<AutoAppGroup>,
+    navigateToEditScreen: (Int?, String, List<String>) -> Unit, modifier: Modifier = Modifier,
+    selectedKeys: List<String> = emptyList(),
+    onSelect: ((key: String, apps: List<String>) -> Unit)? = null,
+    openAutoGroups: Boolean = false
+) {
+    val hf = LocalHapticFeedback.current
+    @Composable
+    fun GroupItem(
+        key: String, name: String, apps: List<String>, countRes: Int, onOpen: () -> Unit
+    ) {
+        val selected = key in selectedKeys
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .combinedClickable(
+                    onLongClick = {
+                        val select = onSelect
+                        if (select != null && !selected) {
+                            select(key, apps)
+                            hf.performHapticFeedback(HapticFeedbackType.LongPress)
                         }
-                        .padding(HorizontalPadding, 8.dp)
-                ) {
-                    Text(it.name)
-                    Text(
-                        it.apps.size.toString() + " apps", Modifier.alpha(0.7F),
-                        style = typography.bodyMedium
-                    )
+                    },
+                    onClick = {
+                        val select = onSelect
+                        if (select != null && selectedKeys.isNotEmpty()) select(key, apps)
+                        else onOpen()
+                    }
+                )
+                .background(if (selected) colorScheme.primaryContainer else Color.Transparent)
+                .padding(HorizontalPadding, 8.dp)
+        ) {
+            Text(name)
+            Text(
+                stringResource(countRes, apps.size), Modifier.alpha(0.7F),
+                style = typography.bodyMedium
+            )
+        }
+    }
+    LazyColumn(modifier) {
+        if (groups.isEmpty() && autoGroups.isEmpty()) item {
+            Text(
+                stringResource(R.string.no_app_groups),
+                Modifier.fillMaxWidth().padding(HorizontalPadding, 16.dp),
+                textAlign = TextAlign.Center
+            )
+        }
+        items(groups, { it.id }) {
+            GroupItem(appGroupKey(it), it.name, it.apps, R.string.app_group_apps_count) {
+                navigateToEditScreen(it.id, it.name, it.apps)
+            }
+        }
+        if (autoGroups.isNotEmpty()) {
+            item { SectionHeader(R.string.automatic_groups) }
+            items(autoGroups.size) { index ->
+                val group = autoGroups[index]
+                val name = stringResource(group.title)
+                GroupItem(autoAppGroupKey(group), name, group.apps, R.string.auto_group_apps_count) {
+                    // An automatic group mirrors a policy: it can be opened, never edited
+                    if (openAutoGroups) navigateToEditScreen(null, name, group.apps)
                 }
             }
         }
+        item { Spacer(Modifier.height(BottomPadding)) }
     }
 }
 
@@ -1043,15 +1474,24 @@ fun ManageAppGroupsScreen(
 fun EditAppGroupScreen(
     params: EditAppGroup, getAppInfo: (String) -> AppInfo, navigateUp: () -> Unit,
     setGroup: (Int?, String, List<String>) -> Unit, deleteGroup: (Int) -> Unit,
-    onChoosePackage: () -> Unit, chosenPackage: Channel<String>
+    onChoosePackage: () -> Unit, chosenPackage: Channel<String>,
+    appGroups: StateFlow<List<AppGroup>>, autoAppGroups: StateFlow<List<AutoAppGroup>>,
+    refreshAutoGroups: () -> Unit
 ) {
     var name by rememberSaveable { mutableStateOf(params.name) }
     val list = rememberSaveable { mutableStateListOf(*params.apps.toTypedArray()) }
     val appInfoList = list.map { getAppInfo(it) }
     var input by rememberSaveable { mutableStateOf("") }
     val inputPackages = parsePackageNames(input)
+    val groups by appGroups.collectAsStateWithLifecycle()
+    val autoGroups by autoAppGroups.collectAsStateWithLifecycle()
+    // Every other group, the automatic ones included, can hand over its applications
+    val otherGroups = selectableGroups(groups, autoGroups)
+        .filter { params.id == null || it.id != params.id }
     LaunchedEffect(Unit) {
-        input = chosenPackage.receive()
+        refreshAutoGroups()
+        // Apps picked from the list are added right away, only typing needs the button
+        list += parsePackageNames(chosenPackage.receive()).filter { it !in list }
     }
     Scaffold(
         topBar = {
@@ -1107,9 +1547,32 @@ fun EditAppGroupScreen(
                         .fillMaxWidth()
                         .padding(horizontal = HorizontalPadding)
                         .padding(bottom = 10.dp),
-                    inputPackages.all { it !in list }
+                    inputPackages.isNotEmpty() && inputPackages.all { it !in list }
                 ) {
                     Text(stringResource(R.string.add))
+                }
+                var groupMenu by remember { mutableStateOf(false) }
+                Box(Modifier.padding(horizontal = HorizontalPadding)) {
+                    OutlinedButton(
+                        { groupMenu = true }, Modifier.fillMaxWidth(),
+                        enabled = otherGroups.isNotEmpty()
+                    ) {
+                        Text(stringResource(R.string.add_from_group))
+                    }
+                    DropdownMenu(groupMenu, { groupMenu = false }) {
+                        otherGroups.forEach { group ->
+                            DropdownMenuItem(
+                                { Text("(${group.apps.size}) ${group.name}") },
+                                {
+                                    list += group.apps.filter { it !in list }
+                                    groupMenu = false
+                                },
+                                leadingIcon = {
+                                    if (group.auto) Icon(painterResource(R.drawable.tune_fill0), null)
+                                }
+                            )
+                        }
+                    }
                 }
                 Spacer(Modifier.height(BottomPadding))
             }
@@ -1123,10 +1586,14 @@ fun EditAppGroupScreen(
 @Composable
 fun ManagedConfigurationScreen(
     params: ManagedConfiguration, appRestrictions: StateFlow<List<AppRestriction>>,
-    setRestriction: (String, AppRestriction) -> Unit, clearRestriction: (String) -> Unit,
-    navigateUp: () -> Unit
+    getRestrictions: (String) -> Unit, setRestriction: (String, AppRestriction) -> Unit,
+    clearRestriction: (String) -> Unit, navigateToManual: () -> Unit, navigateUp: () -> Unit
 ) {
     val restrictions by appRestrictions.collectAsStateWithLifecycle()
+    // Refresh when coming back from the manual configurations screen
+    LaunchedEffect(Unit) {
+        getRestrictions(params.packageName)
+    }
     var searchMode by remember { mutableStateOf(false) }
     var searchKeyword by remember { mutableStateOf("") }
     val displayRestrictions = if (searchKeyword.isEmpty()) {
@@ -1189,6 +1656,14 @@ fun ManagedConfigurationScreen(
         contentWindowInsets = adaptiveInsets()
     ) { paddingValues ->
         LazyColumn(Modifier.padding(paddingValues)) {
+            item {
+                if (!searchMode) {
+                    FunctionItem(R.string.manual_configurations, icon = R.drawable.edit_fill0) {
+                        navigateToManual()
+                    }
+                    HorizontalDivider(Modifier.padding(bottom = 8.dp))
+                }
+            }
             items(displayRestrictions, { it.key }) { entry ->
                 Row(
                     Modifier
@@ -1514,3 +1989,573 @@ sealed class AppRestriction(
 }
 
 data class MultiSelectEntry(val value: String, val title: String?, val selected: Boolean)
+
+sealed class ManualRestriction {
+    abstract val key: String
+    data class StringItem(override val key: String, val value: String) : ManualRestriction()
+    data class IntItem(override val key: String, val value: Int) : ManualRestriction()
+    data class BooleanItem(override val key: String, val value: Boolean) : ManualRestriction()
+    data class StringArrayItem(override val key: String, val value: List<String>) : ManualRestriction()
+    data class BundleItem(
+        override val key: String, val value: List<ManualRestriction>
+    ) : ManualRestriction()
+    data class BundleArrayItem(
+        override val key: String, val value: List<List<ManualRestriction>>
+    ) : ManualRestriction()
+}
+
+// Nested bundles in application restrictions are only supported from Android 6
+enum class ManualRestrictionType(val label: Int, val minSdk: Int = 21) {
+    STRING(R.string.type_string),
+    INTEGER(R.string.type_integer),
+    BOOLEAN(R.string.type_boolean),
+    STRING_ARRAY(R.string.type_string_array),
+    BUNDLE(R.string.type_bundle, 23),
+    BUNDLE_ARRAY(R.string.type_bundle_array, 23);
+
+    companion object {
+        val supported
+            get() = ManualRestrictionType.entries.filter { VERSION.SDK_INT >= it.minSdk }
+    }
+}
+
+@Serializable class ManualConfiguration(val packageName: String)
+
+@Serializable class ManualConfigurations(val packages: List<String>)
+
+/** A step down into a nested bundle: a key, plus an index when the key holds a `Bundle[]`. */
+private sealed class BundlePath {
+    data class Key(val key: String) : BundlePath()
+    data class Index(val index: Int) : BundlePath()
+}
+
+/** The entries of the bundle [path] points at, or null if it points at a `Bundle[]` itself. */
+private fun entriesAt(
+    root: List<ManualRestriction>, path: List<BundlePath>
+): List<ManualRestriction>? {
+    var current = root
+    var i = 0
+    while (i < path.size) {
+        val key = (path[i] as? BundlePath.Key)?.key ?: return null
+        when (val entry = current.firstOrNull { it.key == key }) {
+            is ManualRestriction.BundleItem -> {
+                current = entry.value
+                i++
+            }
+            is ManualRestriction.BundleArrayItem -> {
+                val index = (path.getOrNull(i + 1) as? BundlePath.Index)?.index ?: return null
+                current = entry.value.getOrNull(index) ?: return null
+                i += 2
+            }
+            else -> return null
+        }
+    }
+    return current
+}
+
+/** The elements of the `Bundle[]` [path] points at, or null if it points at a plain bundle. */
+private fun elementsAt(
+    root: List<ManualRestriction>, path: List<BundlePath>
+): List<List<ManualRestriction>>? {
+    val key = (path.lastOrNull() as? BundlePath.Key)?.key ?: return null
+    val parent = entriesAt(root, path.dropLast(1)) ?: return null
+    return (parent.firstOrNull { it.key == key } as? ManualRestriction.BundleArrayItem)?.value
+}
+
+private fun replaceEntries(
+    entries: List<ManualRestriction>, path: List<BundlePath>, new: List<ManualRestriction>
+): List<ManualRestriction> {
+    if (path.isEmpty()) return new
+    val key = (path.first() as? BundlePath.Key)?.key ?: return entries
+    val rest = path.drop(1)
+    return entries.map { entry ->
+        if (entry.key != key) entry else when (entry) {
+            is ManualRestriction.BundleItem ->
+                entry.copy(value = replaceEntries(entry.value, rest, new))
+            is ManualRestriction.BundleArrayItem -> {
+                val index = (rest.firstOrNull() as? BundlePath.Index)?.index
+                if (index == null) entry else entry.copy(
+                    value = entry.value.mapIndexed { i, element ->
+                        if (i == index) replaceEntries(element, rest.drop(1), new) else element
+                    }
+                )
+            }
+            else -> entry
+        }
+    }
+}
+
+private fun replaceElements(
+    root: List<ManualRestriction>, path: List<BundlePath>, new: List<List<ManualRestriction>>
+): List<ManualRestriction> {
+    val key = (path.lastOrNull() as? BundlePath.Key)?.key ?: return root
+    val parentPath = path.dropLast(1)
+    val parent = entriesAt(root, parentPath) ?: return root
+    val updated = parent.map {
+        if (it.key == key && it is ManualRestriction.BundleArrayItem) it.copy(value = new) else it
+    }
+    return replaceEntries(root, parentPath, updated)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ManualConfigurationScreen(
+    initialPackages: List<String>, manualRestrictions: StateFlow<List<ManualRestriction>>,
+    getManualRestrictions: (List<String>) -> Unit,
+    setManualRestriction: (List<String>, String?, ManualRestriction) -> Unit,
+    removeManualRestriction: (List<String>, String) -> Unit, getAppInfo: (String) -> AppInfo,
+    appliedApps: StateFlow<List<AppInfo>>, getAppliedApps: () -> Unit,
+    removeApplied: (String) -> Unit, appGroups: StateFlow<List<AppGroup>>,
+    autoAppGroups: StateFlow<List<AutoAppGroup>>, refreshAutoGroups: () -> Unit,
+    navigateToGroups: () -> Unit, canAddPackages: Boolean, chosenPackage: Channel<String>,
+    onChoosePackage: () -> Unit, onNavigateUp: () -> Unit
+) {
+    val packages = rememberSaveable { mutableStateListOf(*initialPackages.toTypedArray()) }
+    val applied by appliedApps.collectAsStateWithLifecycle()
+    val listState = rememberLazyListState()
+    val coroutine = rememberCoroutineScope()
+    /** An applied app replaces the list of this screen, which scrolls back up to it */
+    fun openApp(name: String) {
+        packages.clear()
+        packages += name
+        coroutine.launch { listState.animateScrollToItem(0) }
+    }
+    val restrictions by manualRestrictions.collectAsStateWithLifecycle()
+    var path by remember { mutableStateOf(emptyList<BundlePath>()) }
+    var editDialog by remember { mutableStateOf<ManualRestriction?>(null) }
+    var addDialog by remember { mutableStateOf(false) }
+    LaunchedEffect(packages.toList()) {
+        getManualRestrictions(packages)
+    }
+    LaunchedEffect(Unit) {
+        getAppliedApps()
+        refreshAutoGroups()
+    }
+    // A nested bundle can disappear underneath us if it's edited away; fall back to its parent
+    val entries = entriesAt(restrictions, path)
+    val elements = if (entries == null) elementsAt(restrictions, path) else null
+    LaunchedEffect(entries, elements) {
+        if (entries == null && elements == null && path.isNotEmpty()) path = emptyList()
+    }
+    // Each step is one level: leaving a Bundle[] element lands back on its element list
+    fun leave() {
+        if (path.isEmpty()) onNavigateUp() else path = path.dropLast(1)
+    }
+    BackHandler(path.isNotEmpty()) { leave() }
+
+    // Every change rewrites the top level entry the current bundle lives under
+    fun persist(newRoot: List<ManualRestriction>) {
+        val rootKey = (path.firstOrNull() as? BundlePath.Key)?.key ?: return
+        newRoot.firstOrNull { it.key == rootKey }?.let {
+            setManualRestriction(packages, rootKey, it)
+        }
+    }
+    fun setEntry(oldKey: String?, item: ManualRestriction) {
+        if (path.isEmpty()) {
+            setManualRestriction(packages, oldKey, item)
+        } else {
+            val kept = (entries ?: return).filter { it.key != oldKey && it.key != item.key }
+            persist(replaceEntries(restrictions, path, kept + item))
+        }
+    }
+    fun removeEntry(key: String) {
+        if (path.isEmpty()) {
+            removeManualRestriction(packages, key)
+        } else {
+            val kept = (entries ?: return).filter { it.key != key }
+            persist(replaceEntries(restrictions, path, kept))
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                {
+                    if (path.isEmpty()) {
+                        Text(stringResource(R.string.manual_configurations))
+                    } else {
+                        Text(
+                            buildString {
+                                path.forEach {
+                                    when (it) {
+                                        is BundlePath.Key -> {
+                                            if (isNotEmpty()) append(" / ")
+                                            append(it.key)
+                                        }
+                                        is BundlePath.Index -> append("[${it.index}]")
+                                    }
+                                }
+                            },
+                            maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                },
+                navigationIcon = { NavIcon { leave() } },
+                actions = {
+                    if (path.isEmpty()) AppGroupsMenu(
+                        appGroups, autoAppGroups, navigateToGroups
+                    ) { apps, add ->
+                        if (add) packages += apps.filter { it !in packages } else packages -= apps
+                    }
+                }
+            )
+        },
+        floatingActionButton = {
+            // Nothing to write a configuration to until an app is picked
+            if (packages.isNotEmpty()) FloatingActionButton(
+                {
+                    if (elements != null) {
+                        persist(replaceElements(
+                            restrictions, path, elements + listOf(emptyList<ManualRestriction>())
+                        ))
+                    } else {
+                        addDialog = true
+                    }
+                },
+                Modifier.fabInsetsPadding()
+            ) {
+                Icon(Icons.Default.Add, null)
+            }
+        },
+        contentWindowInsets = adaptiveInsets()
+    ) { paddingValues ->
+        LazyColumn(Modifier.padding(paddingValues), listState) {
+            if (path.isEmpty()) {
+                item {
+                    Notes(R.string.info_manual_configurations, HorizontalPadding)
+                    Spacer(Modifier.height(8.dp))
+                }
+                items(packages.map { getAppInfo(it) }, { "app:" + it.name }) {
+                    ApplicationItem(it) { packages -= it.name }
+                }
+                if (canAddPackages) item {
+                    AddPackagesField(chosenPackage, onChoosePackage, packages) { packages += it }
+                }
+                if (packages.isNotEmpty()) item { HorizontalDivider() }
+            }
+            // A Bundle[] lists its elements; anything else lists key/value entries
+            if (elements != null) {
+                itemsIndexed(elements) { index, element ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { path = path + BundlePath.Index(index) }
+                            .padding(HorizontalPadding, 8.dp)
+                            .animateItem(),
+                        Arrangement.SpaceBetween, Alignment.CenterVertically
+                    ) {
+                        Row(Modifier.weight(1F), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                painterResource(R.drawable.folder_fill0), null,
+                                Modifier.padding(end = 12.dp)
+                            )
+                            Column {
+                                Text("[$index]", style = typography.labelLarge)
+                                Text(
+                                    stringResource(R.string.entries_count, element.size),
+                                    Modifier.alpha(0.7F), style = typography.bodyMedium
+                                )
+                            }
+                        }
+                        IconButton({
+                            persist(replaceElements(
+                                restrictions, path,
+                                elements.filterIndexed { i, _ -> i != index }
+                            ))
+                        }) {
+                            Icon(Icons.Outlined.Delete, null)
+                        }
+                    }
+                }
+            } else items(entries.orEmpty(), { it.key }) { entry ->
+                val nested = entry is ManualRestriction.BundleItem ||
+                        entry is ManualRestriction.BundleArrayItem
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            if (nested) path = path + BundlePath.Key(entry.key)
+                            else editDialog = entry
+                        }
+                        .padding(start = HorizontalPadding, top = 8.dp, bottom = 8.dp)
+                        .animateItem(),
+                    Arrangement.SpaceBetween, Alignment.CenterVertically
+                ) {
+                    Row(Modifier.weight(1F), verticalAlignment = Alignment.CenterVertically) {
+                        val iconId = when (entry) {
+                            is ManualRestriction.IntItem -> R.drawable.number_123_fill0
+                            is ManualRestriction.StringItem -> R.drawable.abc_fill0
+                            is ManualRestriction.BooleanItem -> R.drawable.toggle_off_fill0
+                            is ManualRestriction.StringArrayItem -> R.drawable.check_box_fill0
+                            is ManualRestriction.BundleItem -> R.drawable.folder_fill0
+                            is ManualRestriction.BundleArrayItem -> R.drawable.list_fill0
+                        }
+                        Icon(painterResource(iconId), null, Modifier.padding(end = 12.dp))
+                        Column {
+                            Text(entry.key, style = typography.labelLarge)
+                            val text = when (entry) {
+                                is ManualRestriction.IntItem -> entry.value.toString()
+                                is ManualRestriction.StringItem -> entry.value.take(40)
+                                is ManualRestriction.BooleanItem -> entry.value.toString()
+                                is ManualRestriction.StringArrayItem ->
+                                    entry.value.joinToString(limit = 30)
+                                is ManualRestriction.BundleItem ->
+                                    stringResource(R.string.entries_count, entry.value.size)
+                                is ManualRestriction.BundleArrayItem ->
+                                    stringResource(R.string.elements_count, entry.value.size)
+                            }
+                            Text(text, Modifier.alpha(0.7F), style = typography.bodyMedium)
+                        }
+                    }
+                    // Tapping a nested bundle opens it, so renaming it needs its own button
+                    if (nested) IconButton({ editDialog = entry }) {
+                        Icon(painterResource(R.drawable.edit_fill0), null)
+                    }
+                    IconButton({ removeEntry(entry.key) }) {
+                        Icon(Icons.Outlined.Delete, null)
+                    }
+                }
+            }
+            if (path.isEmpty()) appliedApps(applied, ::openApp, removeApplied)
+            item {
+                Spacer(Modifier.height(BottomPadding))
+            }
+        }
+    }
+    val siblingKeys = entries.orEmpty().map { it.key }
+    if (addDialog) Dialog({ addDialog = false }) {
+        Surface(
+            color = AlertDialogDefaults.containerColor,
+            shape = AlertDialogDefaults.shape,
+            tonalElevation = AlertDialogDefaults.TonalElevation,
+        ) {
+            ManualRestrictionDialog(null, siblingKeys, { addDialog = false }) { oldKey, item ->
+                setEntry(oldKey, item)
+                addDialog = false
+            }
+        }
+    }
+    editDialog?.let { current ->
+        Dialog({ editDialog = null }) {
+            Surface(
+                color = AlertDialogDefaults.containerColor,
+                shape = AlertDialogDefaults.shape,
+                tonalElevation = AlertDialogDefaults.TonalElevation,
+            ) {
+                ManualRestrictionDialog(
+                    current, siblingKeys.filter { it != current.key }, { editDialog = null }
+                ) { oldKey, item ->
+                    setEntry(oldKey, item)
+                    editDialog = null
+                }
+            }
+        }
+    }
+}
+
+private data class ArrayRow(val id: Int, val value: String)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ManualRestrictionDialog(
+    existing: ManualRestriction?,
+    existingKeys: List<String>,
+    onDismiss: () -> Unit,
+    onConfirm: (String?, ManualRestriction) -> Unit
+) {
+    var key by remember { mutableStateOf(existing?.key ?: "") }
+    var type by remember {
+        mutableStateOf(
+            when (existing) {
+                is ManualRestriction.IntItem -> ManualRestrictionType.INTEGER
+                is ManualRestriction.BooleanItem -> ManualRestrictionType.BOOLEAN
+                is ManualRestriction.StringArrayItem -> ManualRestrictionType.STRING_ARRAY
+                is ManualRestriction.BundleItem -> ManualRestrictionType.BUNDLE
+                is ManualRestriction.BundleArrayItem -> ManualRestrictionType.BUNDLE_ARRAY
+                else -> ManualRestrictionType.STRING
+            }
+        )
+    }
+    var typeMenuExpanded by remember { mutableStateOf(false) }
+    var stringValue by remember {
+        mutableStateOf(
+            when (existing) {
+                is ManualRestriction.StringItem -> existing.value
+                is ManualRestriction.IntItem -> existing.value.toString()
+                else -> ""
+            }
+        )
+    }
+    var boolValue by remember {
+        mutableStateOf((existing as? ManualRestriction.BooleanItem)?.value ?: false)
+    }
+    var nextRowId by remember { mutableIntStateOf(0) }
+    val arrayValue = remember {
+        mutableStateListOf(
+            *((existing as? ManualRestriction.StringArrayItem)?.value ?: emptyList())
+                .map { ArrayRow(nextRowId++, it) }.toTypedArray()
+        )
+    }
+    val listState = rememberLazyListState()
+    val reorderableListState = rememberReorderableLazyListState(listState) { from, to ->
+        // `-1` because there's an `item` (key + type) before the array rows
+        arrayValue.add(from.index - 1, arrayValue.removeAt(to.index - 1))
+    }
+    val keyTaken = key in existingKeys
+    val keyError = key.isBlank() || keyTaken
+    val intError = type == ManualRestrictionType.INTEGER && stringValue.toIntOrNull() == null
+    val valid = !keyError && !intError
+    LazyColumn(Modifier.padding(12.dp), listState) {
+        item {
+            Text(
+                stringResource(
+                    if (existing == null) R.string.add_configuration
+                    else R.string.edit_configuration
+                ),
+                style = typography.titleLarge
+            )
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
+                key, { key = it }, Modifier.fillMaxWidth(),
+                label = { Text(stringResource(R.string.key)) },
+                singleLine = true,
+                isError = keyError,
+                supportingText = {
+                    if (key.isBlank()) Text(stringResource(R.string.key_empty_error))
+                    else if (keyTaken) Text(stringResource(R.string.key_already_exists))
+                },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii)
+            )
+            Spacer(Modifier.height(8.dp))
+            ExposedDropdownMenuBox(typeMenuExpanded, { typeMenuExpanded = it }) {
+                OutlinedTextField(
+                    stringResource(type.label), {},
+                    Modifier
+                        .fillMaxWidth()
+                        .menuAnchor(MenuAnchorType.PrimaryNotEditable),
+                    readOnly = true,
+                    label = { Text(stringResource(R.string.type)) },
+                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(typeMenuExpanded) }
+                )
+                DropdownMenu(typeMenuExpanded, { typeMenuExpanded = false }) {
+                    ManualRestrictionType.supported.forEach { t ->
+                        DropdownMenuItem(
+                            { Text(stringResource(t.label)) },
+                            {
+                                type = t
+                                typeMenuExpanded = false
+                            }
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+        when (type) {
+            ManualRestrictionType.STRING -> item {
+                OutlinedTextField(
+                    stringValue, { stringValue = it }, Modifier.fillMaxWidth(),
+                    label = { Text(stringResource(R.string.value)) }
+                )
+            }
+            ManualRestrictionType.INTEGER -> item {
+                OutlinedTextField(
+                    stringValue, { stringValue = it }, Modifier.fillMaxWidth(),
+                    label = { Text(stringResource(R.string.value)) },
+                    isError = intError,
+                    supportingText = { if (intError) Text(stringResource(R.string.value_not_a_number)) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true
+                )
+            }
+            ManualRestrictionType.BOOLEAN -> item {
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    SegmentedButton(
+                        boolValue, { boolValue = true },
+                        SegmentedButtonDefaults.itemShape(0, 2)
+                    ) { Text("true") }
+                    SegmentedButton(
+                        !boolValue, { boolValue = false },
+                        SegmentedButtonDefaults.itemShape(1, 2)
+                    ) { Text("false") }
+                }
+            }
+            ManualRestrictionType.STRING_ARRAY -> {
+                itemsIndexed(arrayValue, { _, row -> row.id }) { index, row ->
+                    ReorderableItem(reorderableListState, row.id) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                row.value, { arrayValue[index] = row.copy(value = it) },
+                                Modifier.weight(1F),
+                                singleLine = true
+                            )
+                            IconButton({ arrayValue.removeAt(index) }) {
+                                Icon(Icons.Outlined.Clear, null)
+                            }
+                            Icon(
+                                painterResource(R.drawable.drag_indicator_fill0), null,
+                                Modifier.draggableHandle()
+                            )
+                        }
+                    }
+                }
+                item {
+                    TextButton({ arrayValue.add(ArrayRow(nextRowId++, "")) }) {
+                        Icon(Icons.Default.Add, null)
+                        Spacer(Modifier.width(4.dp))
+                        Text(stringResource(R.string.add))
+                    }
+                }
+            }
+            // Nested bundles are filled in by opening them from the list, not here
+            ManualRestrictionType.BUNDLE, ManualRestrictionType.BUNDLE_ARRAY -> item {
+                Notes(R.string.info_edit_bundle_contents)
+            }
+        }
+        item {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                Arrangement.End
+            ) {
+                TextButton(onDismiss, Modifier.padding(end = 4.dp)) {
+                    Text(stringResource(R.string.cancel))
+                }
+                TextButton(
+                    {
+                        val result = when (type) {
+                            ManualRestrictionType.STRING ->
+                                ManualRestriction.StringItem(key, stringValue)
+                            ManualRestrictionType.INTEGER ->
+                                ManualRestriction.IntItem(key, stringValue.toIntOrNull() ?: 0)
+                            ManualRestrictionType.BOOLEAN ->
+                                ManualRestriction.BooleanItem(key, boolValue)
+                            ManualRestrictionType.STRING_ARRAY ->
+                                ManualRestriction.StringArrayItem(
+                                    key, arrayValue.map { it.value }.filter { it.isNotBlank() }
+                                )
+                            // Keep the contents when only the key changed
+                            ManualRestrictionType.BUNDLE -> ManualRestriction.BundleItem(
+                                key, (existing as? ManualRestriction.BundleItem)?.value.orEmpty()
+                            )
+                            ManualRestrictionType.BUNDLE_ARRAY -> ManualRestriction.BundleArrayItem(
+                                key,
+                                (existing as? ManualRestriction.BundleArrayItem)?.value.orEmpty()
+                            )
+                        }
+                        onConfirm(existing?.key, result)
+                    },
+                    enabled = valid
+                ) {
+                    Text(stringResource(R.string.confirm))
+                }
+            }
+        }
+    }
+}

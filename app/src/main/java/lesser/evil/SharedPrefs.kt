@@ -23,7 +23,14 @@ class SharedPrefs(context: Context) {
     var lockWhenLeaving by BooleanSharedPref("lock.onleave")
     var lockPasswordFailedAttempts by IntSharedPref("lock.password.failed_attempts")
     var lockPasswordLockoutUntil by LongSharedPref("lock.password.lockout_until")
-    var applicationsListView by BooleanSharedPref("applications.list_view", true)
+    /** Show the applications as a launcher-like grid instead of a list */
+    var applicationsGridView by BooleanSharedPref("applications.grid_view")
+    /** The hint telling that a long press selects several apps was dismissed */
+    var multiSelectHintDismissed by BooleanSharedPref("applications.multi_select_hint_dismissed")
+    /** Packages a runtime permission was granted or denied on, one per line */
+    var appliedPermissions by StringSharedPref("applied.permissions")
+    /** Packages a managed configuration was written to, one per line */
+    var appliedConfigurations by StringSharedPref("applied.configurations")
     var shortcuts by BooleanSharedPref("shortcuts")
     var dhizukuServer by BooleanSharedPref("dhizuku_server")
     var notifications by StringSharedPref("notifications")

@@ -706,41 +706,25 @@ class MyViewModel(application: Application): AndroidViewModel(application) {
     // Details of several applications
     @RequiresApi(24)
     fun adSetPackagesSuspended(packages: List<String>, status: Boolean) {
-        val effective = if (status) packages
-        else filterAdminProtected(adminBaseline?.suspended, packages)
-        try {
-            if (effective.isNotEmpty()) DPM.setPackagesSuspended(DAR, effective.toTypedArray(), status)
-        } catch (_: Exception) {}
+        setBlocks(BlockKind.Suspended, packages, status)
         getAppsStatus(packages)
     }
     fun adSetPackagesHidden(packages: List<String>, status: Boolean) {
-        val effective = if (status) packages
-        else filterAdminProtected(adminBaseline?.hidden, packages)
-        for (name in effective) DPM.setApplicationHidden(DAR, name, status)
+        setBlocks(BlockKind.Hidden, packages, status)
         getAppsStatus(packages)
     }
     fun adSetPackagesUb(packages: List<String>, status: Boolean) {
-        val effective = if (status) packages
-        else filterAdminProtected(adminBaseline?.uninstallBlocked, packages)
-        for (name in effective) DPM.setUninstallBlocked(DAR, name, status)
+        setBlocks(BlockKind.UninstallBlocked, packages, status)
         getAppsStatus(packages)
     }
     @RequiresApi(30)
     fun adSetPackagesUcd(packages: List<String>, status: Boolean) {
-        val effective = if (status) packages
-        else filterAdminProtected(adminBaseline?.userControlDisabled, packages)
-        DPM.setUserControlDisabledPackages(DAR, DPM.getUserControlDisabledPackages(DAR).run {
-            if (status) plus(effective).distinct() else minus(effective.toSet())
-        })
+        setBlocks(BlockKind.Ucd, packages, status)
         getAppsStatus(packages)
     }
     @RequiresApi(28)
     fun adSetPackagesMdd(packages: List<String>, status: Boolean) {
-        val effective = if (status) packages
-        else filterAdminProtected(adminBaseline?.meteredDataDisabled, packages)
-        DPM.setMeteredDataDisabledPackages(DAR, DPM.getMeteredDataDisabledPackages(DAR).run {
-            if (status) plus(effective).distinct() else minus(effective.toSet())
-        })
+        setBlocks(BlockKind.Mdd, packages, status)
         getAppsStatus(packages)
     }
     @RequiresApi(28)

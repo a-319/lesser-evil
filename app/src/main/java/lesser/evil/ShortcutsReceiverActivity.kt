@@ -8,6 +8,19 @@ import lesser.evil.dpm.UserOperationType
 import lesser.evil.dpm.doUserOperationWithContext
 
 class ShortcutsReceiverActivity : Activity() {
+    /**
+     * Who a shortcut acts as: the profile that pinned it. A child profile needs no password to
+     * enter, so a shortcut acting as one grants nothing that opening the app would not, and it
+     * does the same thing the same button does inside the app. A shortcut the admin pinned is a
+     * different matter - it sits on the launcher with no password in front of it, so while a
+     * password is set it is not trusted with admin rights and acts as a plain shortcut instead.
+     */
+    private fun shortcutActor(): Actor {
+        if (SP.lockPasswordHash.isNullOrEmpty()) return Actor.Admin
+        val profile = intent.getIntExtra("profile", ShortcutUtils.ADMIN_PROFILE)
+        return if (profile >= 0) Actor.Child(profile) else Actor.Automation.Shortcut
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         try {
@@ -18,26 +31,35 @@ class ShortcutsReceiverActivity : Activity() {
                 var success = true
                 when (action) {
                     "LOCK" -> Privilege.DPM.lockNow()
+                    // The camera and the volume are owned like any other block, so a tap here is
+                    // the same operation as the switch in the app and is turned down the same way
                     "DISABLE_CAMERA" -> {
-                        val state = Privilege.DPM.getCameraDisabled(Privilege.DAR)
-                        Privilege.DPM.setCameraDisabled(Privilege.DAR, !state)
-                        ShortcutUtils.setShortcut(this, MyShortcut.DisableCamera, state)
+                        val state = Privilege.DPM.getCameraDisabled(null)
+                        success = PolicyGateway.setBlock(
+                            shortcutActor(), BlockKind.DeviceState, DeviceState.Camera.key, !state
+                        ) == null
+                        if (success) {
+                            ShortcutUtils.setShortcut(this, MyShortcut.DisableCamera, state)
+                        }
                     }
                     "MUTE" -> {
                         val state = Privilege.DPM.isMasterVolumeMuted(Privilege.DAR)
-                        Privilege.DPM.setMasterVolumeMuted(Privilege.DAR, !state)
-                        ShortcutUtils.setShortcut(this, MyShortcut.Mute, state)
+                        success = PolicyGateway.setBlock(
+                            shortcutActor(), BlockKind.DeviceState,
+                            DeviceState.MasterVolume.key, !state
+                        ) == null
+                        if (success) ShortcutUtils.setShortcut(this, MyShortcut.Mute, state)
                     }
                     "USER_RESTRICTION" -> {
                         val state = intent?.getBooleanExtra("state", false)
                         val id = intent?.getStringExtra("restriction")
                         if (state == null || id == null) return
-                        if (state) {
-                            Privilege.DPM.addUserRestriction(Privilege.DAR, id)
-                        } else {
-                            Privilege.DPM.clearUserRestriction(Privilege.DAR, id)
+                        success = PolicyGateway.setBlock(
+                            shortcutActor(), BlockKind.UserRestriction, id, state
+                        ) == null
+                        if (success) {
+                            ShortcutUtils.updateUserRestrictionShortcut(this, id, !state, false)
                         }
-                        ShortcutUtils.updateUserRestrictionShortcut(this, id, !state, false)
                     }
                     "USER_OPERATION" -> {
                         val typeName = intent.getStringExtra("operation") ?: return
@@ -50,17 +72,38 @@ class ShortcutsReceiverActivity : Activity() {
                         val id = intent.getIntExtra("id", -1)
                         val repo = (applicationContext as MyApplication).myRepo
                         val toggle = if (id == -1) null else repo.getPolicyToggle(id)
-                        // Shortcuts bypass the app lock, so only switches available to the
-                        // user profile may be flipped this way while a password is set
+                        // The same rule the app applies to this actor: a profile other than the
+                        // admin may only flip a switch marked available to it. A switch targeting
+                        // an app lock task mode has lifted is refused either way, since the
+                        // restoration at the end of the session would undo the flip anyway
+                        val actor = shortcutActor()
                         success = if (toggle == null ||
-                            (!toggle.userAllowed && !SP.lockPasswordHash.isNullOrEmpty())) {
+                            (actor !is Actor.Admin && !toggle.userAllowed) ||
+                            PolicyToggleManager.touchesLockTaskLift(toggle.policies)) {
                             false
                         } else {
-                            val newState = !toggle.enabled
-                            val result = PolicyToggleManager.apply(this, toggle.policies, newState)
-                            repo.setPolicyToggleEnabled(id, newState)
-                            ShortcutUtils.updatePolicyToggleShortcut(this, id, toggle.name, newState)
-                            result
+                            var persisted = toggle.enabled
+                            val applied = if (!toggle.enabled) {
+                                // Store the snapshot before applying, so even a partly applied
+                                // switch can be undone
+                                repo.setPolicyToggleEnabled(
+                                    id, true, PolicyToggleManager.captureBackup(toggle.policies)
+                                )
+                                persisted = true
+                                PolicyToggleManager.apply(this, toggle.policies, true, id = id)
+                            } else {
+                                // Give up the snapshot only once everything was restored
+                                val restored = PolicyToggleManager.apply(
+                                    this, toggle.policies, false, toggle.backup, id
+                                )
+                                if (restored) {
+                                    repo.setPolicyToggleEnabled(id, false, "")
+                                    persisted = false
+                                }
+                                restored
+                            }
+                            ShortcutUtils.updatePolicyToggleShortcut(this, id, toggle.name, persisted)
+                            applied
                         }
                     }
                     "LOCK_TASK_PROFILE" -> {

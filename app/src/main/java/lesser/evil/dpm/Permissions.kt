@@ -80,10 +80,13 @@ import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import lesser.evil.Actor
 import lesser.evil.AppInfo
 import lesser.evil.BottomPadding
 import lesser.evil.DhizukuClientInfo
 import lesser.evil.DhizukuPermissions
+import lesser.evil.DhizukuUserPermissions
+import lesser.evil.DpmTransactions
 import lesser.evil.HorizontalPadding
 import lesser.evil.MyViewModel
 import lesser.evil.Privilege
@@ -92,12 +95,14 @@ import lesser.evil.Settings
 import lesser.evil.adaptiveInsets
 import lesser.evil.showOperationResultToast
 import lesser.evil.ui.CircularProgressDialog
+import lesser.evil.ui.DisabledAlpha
 import lesser.evil.ui.InfoItem
 import lesser.evil.ui.MyLazyScaffold
 import lesser.evil.ui.MyScaffold
 import lesser.evil.ui.MySmallTitleScaffold
 import lesser.evil.ui.NavIcon
 import lesser.evil.ui.Notes
+import lesser.evil.ui.RadioButtonItem
 import lesser.evil.ui.SwitchItem
 import lesser.evil.yesOrNo
 import com.google.accompanist.drawablepainter.rememberDrawablePainter
@@ -365,7 +370,8 @@ const val ACTIVATE_DEVICE_OWNER_COMMAND = "dpm set-device-owner lesser.evil/.Rec
 fun DhizukuServerSettingsScreen(
     dhizukuClients: StateFlow<List<Pair<DhizukuClientInfo, AppInfo>>>,
     getDhizukuClients: () -> Unit, updateDhizukuClient: (DhizukuClientInfo) -> Unit,
-    getServerEnabled: () -> Boolean, setServerEnabled: (Boolean) -> Unit, onNavigateUp: () -> Unit
+    getServerEnabled: () -> Boolean, setServerEnabled: (Boolean) -> Unit, restricted: Boolean,
+    onNavigateUp: () -> Unit
 ) {
     var enabled by rememberSaveable { mutableStateOf(getServerEnabled()) }
     val clients by dhizukuClients.collectAsStateWithLifecycle()
@@ -375,11 +381,30 @@ fun DhizukuServerSettingsScreen(
             SwitchItem(R.string.enable, enabled, {
                 setServerEnabled(it)
                 enabled = it
-            })
+            }, enabled = !restricted)
+            // A grant by the user profile is kept to by reading each call the client makes, which
+            // needs the system's own name for it. Say so when that cannot be had, rather than
+            // leaving someone to wonder why such a client does nothing
+            if (enabled && !DpmTransactions.available()) {
+                Notes(R.string.dhizuku_user_grant_unavailable, HorizontalPadding)
+            }
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
         }
         if (enabled) items(clients) { (client, app) ->
             var expand by remember { mutableStateOf(false) }
+            // A grant the admin made is not a profile's to touch; one it made itself, or one that
+            // does not exist yet, is. The same rule as every block, so a profile can pass on the
+            // little it has and take that back again
+            val adminsGrant = client.actor is Actor.Admin && client.permissions.isNotEmpty()
+            val mayEdit = !restricted || !adminsGrant
+            // A profile's grant can only ever carry the two that ask for a function. Both the
+            // summary row and the list it expands into need this, so it sits above them
+            val available = if (!restricted && client.actor is Actor.Admin) DhizukuPermissions
+            else DhizukuUserPermissions
+            /** Keeps a grant a profile makes in its own name, whatever it started as. */
+            fun update(info: DhizukuClientInfo) = updateDhizukuClient(
+                if (restricted) info.copy(actor = Actor.Child()) else info
+            )
             Card(
                 Modifier
                     .fillMaxWidth()
@@ -399,21 +424,32 @@ fun DhizukuServerSettingsScreen(
                         Column {
                             Text(app.label, style = typography.titleMedium)
                             Text(app.name, Modifier.alpha(0.7F), style = typography.bodyMedium)
+                            // Which profile granted this is what decides how far it reaches, so
+                            // it is the first thing to say about a client
+                            if (client.permissions.isNotEmpty()) Text(
+                                stringResource(
+                                    if (client.actor is Actor.Admin) R.string.granted_by_admin
+                                    else R.string.granted_by_user_profile
+                                ),
+                                style = typography.bodyMedium,
+                                color = if (client.actor is Actor.Admin) colorScheme.error
+                                else colorScheme.primary
+                            )
                         }
                     }
-                    val ts = when (DhizukuPermissions.filter { it !in client.permissions }.size) {
+                    val ts = when (available.filter { it !in client.permissions }.size) {
                         0 -> ToggleableState.On
-                        DhizukuPermissions.size -> ToggleableState.Off
+                        available.size -> ToggleableState.Off
                         else -> ToggleableState.Indeterminate
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TriStateCheckbox(ts, {
                             if (ts == ToggleableState.Off) {
-                                updateDhizukuClient(client.copy(permissions = DhizukuPermissions))
+                                update(client.copy(permissions = available))
                             } else {
-                                updateDhizukuClient(client.copy(permissions = emptyList()))
+                                update(client.copy(permissions = emptyList()))
                             }
-                        })
+                        }, enabled = mayEdit)
                         val degrees by animateFloatAsState(if(expand) 180F else 0F)
                         IconButton({ expand = !expand }) {
                             Icon(Icons.Default.ArrowDropDown, null, Modifier.rotate(degrees))
@@ -422,23 +458,51 @@ fun DhizukuServerSettingsScreen(
                 }
                 AnimatedVisibility(expand, Modifier.padding(8.dp, 0.dp, 8.dp, 8.dp)) {
                     Column {
+                        // Whose name a client acts in is the admin's to change, so answering the
+                        // request from the wrong side of the lock does not mean taking the grant
+                        // away and waiting to be asked again
+                        if (!restricted) {
+                            Text(stringResource(R.string.dhizuku_acts_as), style = typography.bodyMedium)
+                            RadioButtonItem(R.string.as_admin, client.actor is Actor.Admin) {
+                                updateDhizukuClient(client.copy(actor = Actor.Admin))
+                            }
+                            RadioButtonItem(
+                                R.string.as_user_profile, client.actor !is Actor.Admin
+                            ) {
+                                // Drop the ones a profile's grant cannot carry, so what is stored
+                                // is what it can actually do
+                                updateDhizukuClient(client.copy(
+                                    actor = Actor.Child(),
+                                    permissions = client.permissions
+                                        .filter { it in DhizukuUserPermissions }
+                                ))
+                            }
+                            HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                        }
                         mapOf(
                             "remote_transact" to "Remote transact", "remote_process" to "Remote process",
                             "user_service" to "User service", "delegated_scopes" to "Delegated scopes",
                             "other" to "Other"
                         ).forEach { (k, v) ->
+                            // The three a profile cannot have are shown greyed rather than hidden,
+                            // so it is clear that they exist and why this client cannot have them
+                            val allowed = k in available
                             Row(
-                                Modifier.fillMaxWidth(), Arrangement.SpaceBetween,
-                                Alignment.CenterVertically
+                                Modifier.fillMaxWidth().alpha(if (allowed) 1F else DisabledAlpha),
+                                Arrangement.SpaceBetween, Alignment.CenterVertically
                             ) {
                                 Text(v)
                                 Checkbox(k in client.permissions, {
-                                    updateDhizukuClient(client.copy(
+                                    update(client.copy(
                                         permissions = client.permissions.run { if (it) plus(k) else minus(k) }
                                     ))
-                                })
+                                }, enabled = allowed && mayEdit)
                             }
                         }
+                        if (client.actor !is Actor.Admin) {
+                            Notes(R.string.dhizuku_user_grant_note)
+                        }
+                        if (restricted && adminsGrant) Notes(R.string.cannot_modify_admin_grant)
                     }
                 }
             }

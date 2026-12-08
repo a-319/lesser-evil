@@ -90,6 +90,7 @@
 	<string name="backup_service">שירות גיבוי</string>
 	<string name="battery_low">הסוללה חלשה</string>
 	<string name="battery_temp">טמפרטורות סוללה</string>
+	<string name="blocked_while_on">חסום</string>
 	<string name="black_theme">נושא שחור</string>
 	<string name="blacklist">רשימה שחורה</string>
 	<string name="block_metered_data_note">כשהמדיניות נאכפת, נתונים מדודים (Wi-Fi ורשת סלולרית) יושבתו עבור כל האפליקציות מלבד החבילות המוחרגות. כשהיא משוחררת, הרשימה שהייתה מוגדרת לפני האכיפה משוחזרת.</string>
@@ -106,6 +107,9 @@
 	<string name="bug_report_sharing_declined">שיתוף דוחות באג נדחה</string>
 	<string name="ca_cert">תעודות CA</string>
 	<string name="cannot_modify_admin_block">לא ניתן לבטל הגבלה שהוגדרה על ידי המנהל</string>
+	<string name="locked_until_time">נעול עד הזמן שנקבע</string>
+	<string name="controlled_by_lock_task">הוסר זמנית עבור מצב נעילת משימה — יחזור בסיום ההפעלה</string>
+	<string name="controlled_by_mode_switch">נשלט על ידי מתג מצב — יש להשתמש במתג כדי לשנות</string>
 	<string name="camera_toggle">החלפת מצלמה</string>
 	<string name="cancel">לבטל</string>
 	<string name="cellular_2g">2G סלולר</string>
@@ -232,8 +236,6 @@
 	<string name="enable_frp">אפשר FRP</string>
 	<string name="enable_if_secure_enough">אותו חשבון מנוהל בלבד</string>
 	<string name="enable_lockdown">אפשר נעילה</string>
-	<string name="enforced_while_off">נאכף כשהמתג כבוי</string>
-	<string name="enforced_while_on">נאכף כשהמתג דולק</string>
 	<string name="enable_logout">אפשר התנתקות</string>
 	<string name="enable_system_app">הפעל אפליקציית מערכת</string>
 	<string name="enable_usb_signal">אפשר אות USB</string>
@@ -482,7 +484,7 @@
 	<string name="mobile">נייד</string>
 	<string name="mode">מצב</string>
 	<string name="mode_switches">מתגי מצב</string>
-	<string name="mode_switches_note">כל מתג מחיל את המדיניות שלו כשמדליקים אותו, ומחיל את המצב ההפוך כשמכבים אותו. למשל, מתג יכול לאפשר אפשרויות מפתחים ובו-זמנית לחסום התקנת אפליקציות, ולהפוך את המצב כשמכבים אותו. לחיצה ארוכה על מתג תצמיד אותו למסך הבית. מחיקת מתג דולק תחיל תחילה את מצב הכיבוי שלו.</string>
+	<string name="mode_switches_note">כל מתג מתאר מה קורה בזמן שהוא דולק — למשל לאפשר אפשרויות מפתחים ובו-זמנית לחסום התקנת אפליקציות. כיבוי המתג מחזיר את מה שהוגדר באפליקציה קודם לכן. לחיצה ארוכה על מתג תצמיד אותו למסך הבית. מחיקת מתג דולק משחזרת קודם את היעדים שלו.</string>
 	<string name="modify_accounts">שנה חשבונות</string>
 	<string name="mount_physical_media">הר מדיה פיזית</string>
 	<string name="mte_policy">מדיניות MTE</string>
@@ -610,6 +612,7 @@
 	<string name="query">שאלה</string>
 	<string name="range_end">סוף טווח</string>
 	<string name="range_start">תחילת טווח</string>
+	<string name="released_while_on">משוחרר</string>
 	<string name="reason">לנמק</string>
 	<string name="reboot">לאתחל</string>
 	<string name="received">התקבל</string>
@@ -623,6 +626,17 @@
 	<string name="remove_user">הסר משתמש</string>
 	<string name="request_location_permission_description">אפליקציה זו זקוקה להרשאת מיקום כדי לקבל רשתות שמורות, המיקום הגיאוגרפי שלך לא ייקרא.\nלחץ כדי לבקש את ההרשאה.</string>
 	<string name="request_permission">בקש רשות</string>
+	<string name="allow_as_admin">אישור כמנהל</string>
+	<string name="allow_as_user_profile">אישור כפרופיל משתמש</string>
+	<string name="dhizuku_grant_note">כמנהל, האפליקציה תוכל לבצע כל פעולה במכשיר, ונדרשת הסיסמה. כפרופיל משתמש, היא תוכל לבצע רק מה שפרופיל המשתמש יכול לבצע באפליקציה הזו.</string>
+	<string name="dhizuku_user_grant_unavailable">במכשיר הזה האפליקציה לא מצליחה לזהות איזו פונקציה הלקוח מבקש, ולכן אי אפשר לאכוף אישור של פרופיל משתמש וכל בקשה כזו נדחית. אשר כמנהל או בכלל לא.</string>
+	<string name="dhizuku_user_grant_note">בקשות מהאפליקציה הזו עוברות באותם כללים של הכפתורים באפליקציה: היא יכולה לחסום מה שפרופיל המשתמש יכול לחסום, ולשחרר רק את מה שהיא עצמה חסמה.</string>
+	<string name="cannot_modify_admin_grant">לא ניתן לשנות אישור שהוגדר על ידי המנהל</string>
+	<string name="dhizuku_acts_as">האפליקציה הזו פועלת בשם</string>
+	<string name="as_admin">המנהל</string>
+	<string name="as_user_profile">פרופיל המשתמש</string>
+	<string name="granted_by_admin">אושר כמנהל — גישה מלאה למכשיר</string>
+	<string name="granted_by_user_profile">אושר כפרופיל משתמש — מוגבל למה שפרופיל המשתמש יכול</string>
 	<string name="require_auto_time">דורש זמן אוטומטי</string>
 	<string name="required_password_complexity">מורכבות הסיסמה הנדרשת</string>
 	<string name="required_password_quality">איכות סיסמה נדרשת</string>
@@ -699,6 +713,7 @@
 	<string name="suspend">השעה</string>
 	<string name="suspend_personal_app">השעיית אפליקציה אישית</string>
 	<string name="switch_role">מתג</string>
+	<string name="switch_off_restores_note">כיבוי המתג מחזיר את מה שמוגדר באפליקציה, כך שצריך לתאר כאן חסימה רק עבור הזמן שבו המתג דולק.</string>
 	<string name="switch_removed">המתג הוסר</string>
 	<string name="switch_to_disable_feature">הפעלת מתג משביתה את הפונקציה הנבחרת.</string>
 	<string name="switch_to_user_n">עבור למשתמש %1$d</string>
@@ -782,6 +797,7 @@
 	<string name="users">משתמשים</string>
 	<string name="vpn">VPN</string>
 	<string name="warning">אזהרה</string>
+	<string name="while_the_switch_is_on">כשהמתג דולק</string>
 	<string name="whitelist">רשימה לבנה</string>
 	<string name="whitelist_and_system_app">רשימת היתרים ואפליקציית מערכת</string>
 	<string name="wifi">Wi-Fi</string>

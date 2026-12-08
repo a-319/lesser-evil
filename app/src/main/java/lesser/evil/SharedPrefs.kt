@@ -35,10 +35,27 @@ class SharedPrefs(context: Context) {
     var dhizukuServer by BooleanSharedPref("dhizuku_server")
     var notifications by StringSharedPref("notifications")
     var shortcutKey by StringSharedPref("shortcut_key")
-    /** Metered data disabled packages captured before a mode switch enforced a blanket block */
-    var policyToggleMddBackup by StringSharedPref("policy_toggles.mdd_backup")
-    /** Always-on VPN config ("package|lockdown", or "" for none) captured before a mode switch enforced its own */
-    var policyToggleVpnBackup by StringSharedPref("policy_toggles.vpn_backup")
+    /**
+     * Where a release before per-switch snapshots kept the state to restore when a metered data
+     * or always-on VPN policy was released. Only read, to migrate a switch that was left on
+     * across the upgrade; cleared once used.
+     */
+    var legacyPolicyToggleMddBackup by StringSharedPref("policy_toggles.mdd_backup")
+    var legacyPolicyToggleVpnBackup by StringSharedPref("policy_toggles.vpn_backup")
+    /** Whether a mode switch carries a blanket metered data policy; kept by MyRepository */
+    var blanketMeteredDataPolicy by BooleanSharedPref("blanket_metered_data_policy")
+    /** Who owns every tracked block, as JSON: kind -> key -> record. Written only by the gateway. */
+    var blockRecords by StringSharedPref("block_records")
+    /**
+     * How an earlier version recorded blocks created by the user profile, one newline separated
+     * set per function. Read once to carry those blocks into [blockRecords], then cleared.
+     */
+    var userOwnedHidden by StringSharedPref("user_owned.hidden")
+    var userOwnedSuspended by StringSharedPref("user_owned.suspended")
+    var userOwnedUninstallBlocked by StringSharedPref("user_owned.uninstall_blocked")
+    var userOwnedUcd by StringSharedPref("user_owned.user_control_disabled")
+    var userOwnedMdd by StringSharedPref("user_owned.metered_data_disabled")
+    var userOwnedRestrictions by StringSharedPref("user_owned.user_restrictions")
     var lockTaskProfiles by StringSharedPref("lock_task.profiles")
     var lockTaskUnsuspendedApps by StringSharedPref("lock_task.unsuspended_apps")
     var lockTaskUnhiddenApps by StringSharedPref("lock_task.unhidden_apps")

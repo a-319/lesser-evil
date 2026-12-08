@@ -19,32 +19,52 @@ import kotlinx.serialization.json.Json
 import java.io.OutputStream
 
 class MyRepository(val dbHelper: MyDbHelper) {
+    private val actorJson = Json { ignoreUnknownKeys = true }
+
+    /** An empty column is a grant from before actors were recorded, and those were all the admin's */
+    private fun readActor(stored: String?): Actor =
+        if (stored.isNullOrEmpty()) Actor.Admin else try {
+            actorJson.decodeFromString<Actor>(stored)
+        } catch (e: Exception) {
+            e.printStackTrace()
+            Actor.Admin
+        }
+
     fun getDhizukuClients(): List<DhizukuClientInfo> {
         val list = mutableListOf<DhizukuClientInfo>()
-        dbHelper.readableDatabase.rawQuery("SELECT * FROM dhizuku_clients", null).use { cursor ->
+        dbHelper.readableDatabase.rawQuery(
+            "SELECT uid, signature, permissions, actor FROM dhizuku_clients", null
+        ).use { cursor ->
             while (cursor.moveToNext()) {
                 list += DhizukuClientInfo(
                     cursor.getInt(0), cursor.getString(1),
-                    cursor.getString(2).split(",").filter { it.isNotEmpty() }
+                    cursor.getString(2).split(",").filter { it.isNotEmpty() },
+                    readActor(cursor.getStringOrNull(3))
                 )
             }
         }
         return list
     }
-    fun checkDhizukuClientPermission(uid: Int, signature: String?, permission: String): Boolean {
+    /** The client registered for [uid], or null when this caller was never granted anything. */
+    fun getDhizukuClient(uid: Int, signature: String?): DhizukuClientInfo? {
         val cursor = if (signature == null) {
             dbHelper.readableDatabase.rawQuery(
-                "SELECT permissions FROM dhizuku_clients WHERE uid = $uid AND signature IS NULL",
+                "SELECT permissions, actor FROM dhizuku_clients " +
+                        "WHERE uid = $uid AND signature IS NULL",
                 null
             )
         } else {
             dbHelper.readableDatabase.rawQuery(
-                "SELECT permissions FROM dhizuku_clients WHERE uid = $uid AND signature = ?",
+                "SELECT permissions, actor FROM dhizuku_clients WHERE uid = $uid AND signature = ?",
                 arrayOf(signature)
             )
         }
         return cursor.use {
-            it.moveToNext() && permission in it.getString(0).split(",")
+            if (!it.moveToNext()) return null
+            DhizukuClientInfo(
+                uid, signature, it.getString(0).split(",").filter { p -> p.isNotEmpty() },
+                readActor(it.getStringOrNull(1))
+            )
         }
     }
     fun setDhizukuClient(info: DhizukuClientInfo) {
@@ -52,6 +72,7 @@ class MyRepository(val dbHelper: MyDbHelper) {
         cv.put("uid", info.uid)
         cv.put("signature", info.signature)
         cv.put("permissions", info.permissions.joinToString(","))
+        cv.put("actor", actorJson.encodeToString<Actor>(info.actor))
         dbHelper.writableDatabase.insertWithOnConflict("dhizuku_clients", null, cv,
             SQLiteDatabase.CONFLICT_REPLACE)
     }
@@ -255,11 +276,25 @@ class MyRepository(val dbHelper: MyDbHelper) {
             while (it.moveToNext()) {
                 list += PolicyToggle(
                     it.getInt(0), it.getString(1), it.getInt(2) != 0, it.getInt(4) != 0,
-                    PolicyToggleManager.decodePolicies(it.getString(3))
+                    PolicyToggleManager.decodePolicies(it.getString(3)),
+                    it.getStringOrNull(5) ?: ""
                 )
             }
         }
+        rememberBlanketMeteredData(list)
         return list
+    }
+    /**
+     * Keeps a note of whether any switch carries a blanket metered data policy, because the
+     * gateway has to know it in processes that never build a ViewModel - a broadcast receiver or
+     * a launcher shortcut - and having something inject the answer is the kind of wiring that
+     * only holds while somebody remembers to do it.
+     */
+    private fun rememberBlanketMeteredData(toggles: List<PolicyToggle>) {
+        val present = toggles.any { toggle ->
+            toggle.policies.any { it is TogglePolicy.BlockMeteredData }
+        }
+        if (SP.blanketMeteredDataPolicy != present) SP.blanketMeteredDataPolicy = present
     }
     fun getPolicyToggle(id: Int): PolicyToggle? {
         dbHelper.readableDatabase.rawQuery(
@@ -268,7 +303,8 @@ class MyRepository(val dbHelper: MyDbHelper) {
             if (it.moveToNext()) {
                 return PolicyToggle(
                     it.getInt(0), it.getString(1), it.getInt(2) != 0, it.getInt(4) != 0,
-                    PolicyToggleManager.decodePolicies(it.getString(3))
+                    PolicyToggleManager.decodePolicies(it.getString(3)),
+                    it.getStringOrNull(5) ?: ""
                 )
             }
         }
@@ -287,13 +323,17 @@ class MyRepository(val dbHelper: MyDbHelper) {
         } else {
             dbHelper.writableDatabase.update("policy_toggles", cv, "id = ?", arrayOf(id.toString()))
         }
+        getPolicyToggles()
     }
-    fun setPolicyToggleEnabled(id: Int, enabled: Boolean) {
+    /** Stores the switch state together with the snapshot to restore when it is turned off */
+    fun setPolicyToggleEnabled(id: Int, enabled: Boolean, backup: String) {
         val cv = ContentValues()
         cv.put("enabled", if (enabled) 1 else 0)
+        cv.put("backup", backup)
         dbHelper.writableDatabase.update("policy_toggles", cv, "id = ?", arrayOf(id.toString()))
     }
     fun deletePolicyToggle(id: Int) {
         dbHelper.writableDatabase.delete("policy_toggles", "id = ?", arrayOf(id.toString()))
+        getPolicyToggles()
     }
 }

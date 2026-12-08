@@ -357,6 +357,7 @@ fun Home(vm: MyViewModel, onLock: () -> Unit) {
         composable<DhizukuServerSettings> {
             DhizukuServerSettingsScreen(vm.dhizukuClients, vm::getDhizukuClients,
                 vm::updateDhizukuClient, vm::getDhizukuServerEnabled, vm::setDhizukuServerEnabled,
+                restricted,
                 ::navigateUp)
         }
 
@@ -387,20 +388,23 @@ fun Home(vm: MyViewModel, onLock: () -> Unit) {
         composable<SystemManager> { SystemManagerScreen(vm, ::navigateUp, ::navigate) }
         composable<SystemOptions> { SystemOptionsScreen(vm, ::navigateUp) }
         composable<Keyguard> {
-            KeyguardScreen(vm::setKeyguardDisabled, vm::lockScreen, ::navigateUp)
+            KeyguardScreen(vm::setKeyguardDisabled, vm::lockScreen, restricted, ::navigateUp)
         }
         composable<HardwareMonitor> {
             HardwareMonitorScreen(vm.hardwareProperties, vm::getHardwareProperties,
                 vm::setHpRefreshInterval, ::navigateUp)
         }
-        composable<ChangeTime> { ChangeTimeScreen(vm::setTime, ::navigateUp) }
-        composable<ChangeTimeZone> { ChangeTimeZoneScreen(vm::setTimeZone, ::navigateUp) }
+        composable<ChangeTime> { ChangeTimeScreen(vm::setTime, restricted, ::navigateUp) }
+        composable<ChangeTimeZone> {
+            ChangeTimeZoneScreen(vm::setTimeZone, restricted, ::navigateUp)
+        }
         composable<AutoTimePolicy> {
-            AutoTimePolicyScreen(vm::getAutoTimePolicy, vm::setAutoTimePolicy, ::navigateUp)
+            AutoTimePolicyScreen(vm::getAutoTimePolicy, vm::setAutoTimePolicy, restricted,
+                ::navigateUp)
         }
         composable<AutoTimeZonePolicy> {
             AutoTimeZonePolicyScreen(vm::getAutoTimeZonePolicy, vm::setAutoTimeZonePolicy,
-                ::navigateUp)
+                restricted, ::navigateUp)
         }
         //composable<> { KeyPairs(::navigateUp) }
         composable<ContentProtectionPolicy> {
@@ -411,7 +415,7 @@ fun Home(vm: MyViewModel, onLock: () -> Unit) {
             PermissionPolicyScreen(vm::getPermissionPolicy, vm::setPermissionPolicy, ::navigateUp)
         }
         composable<MtePolicy> {
-            MtePolicyScreen(vm::getMtePolicy, vm::setMtePolicy, ::navigateUp)
+            MtePolicyScreen(vm::getMtePolicy, vm::setMtePolicy, restricted, ::navigateUp)
         }
         composable<NearbyStreamingPolicy> {
             NearbyStreamingPolicyScreen(vm::getNsAppPolicy, vm::setNsAppPolicy,
@@ -434,7 +438,8 @@ fun Home(vm: MyViewModel, onLock: () -> Unit) {
         composable<SecurityLogging> {
             SecurityLoggingScreen(vm::getSecurityLoggingEnabled, vm::setSecurityLoggingEnabled,
                 vm::exportSecurityLogs, vm::getSecurityLogsCount, vm::deleteSecurityLogs,
-                vm::getPreRebootSecurityLogs, vm::exportPreRebootSecurityLogs, ::navigateUp)
+                vm::getPreRebootSecurityLogs, vm::exportPreRebootSecurityLogs, restricted,
+                ::navigateUp)
         }
         composable<DisableAccountManagement> {
             DisableAccountManagementScreen(vm.mdAccountTypes, vm::getMdAccountTypes,
@@ -567,21 +572,27 @@ fun Home(vm: MyViewModel, onLock: () -> Unit) {
                 R.string.suspend, vm.suspendedPackages, vm::getSuspendedPackaged,
                 vm::setPackageSuspended, ::navigateUp, vm.chosenPackage, ::choosePackage,
                 ::navigateToAppGroups, vm.appGroups, vm.autoAppGroups, vm::refreshAutoAppGroups,
-                R.string.info_suspend_app
+                R.string.info_suspend_app,
+                locked = { vm.blockLocked(BlockKind.Suspended, it, true) },
+                addLocked = vm.blockKindLocked(BlockKind.Suspended)
             )
         }
         composable<Hide> {
             PackageFunctionScreen(
                 R.string.hide, vm.hiddenPackages, vm::getHiddenPackages, vm::setPackageHidden,
-                ::navigateUp, vm.chosenPackage, ::choosePackage, ::navigateToAppGroups, vm.appGroups,
-                vm.autoAppGroups, vm::refreshAutoAppGroups
+                ::navigateUp, vm.chosenPackage, ::choosePackage, ::navigateToAppGroups,
+                vm.appGroups, vm.autoAppGroups, vm::refreshAutoAppGroups,
+                locked = { vm.blockLocked(BlockKind.Hidden, it, true) },
+                addLocked = vm.blockKindLocked(BlockKind.Hidden)
             )
         }
         composable<BlockUninstall> {
             PackageFunctionScreen(
                 R.string.block_uninstall, vm.ubPackages, vm::getUbPackages, vm::setPackageUb,
-                ::navigateUp, vm.chosenPackage, ::choosePackage, ::navigateToAppGroups, vm.appGroups,
-                vm.autoAppGroups, vm::refreshAutoAppGroups
+                ::navigateUp, vm.chosenPackage, ::choosePackage, ::navigateToAppGroups,
+                vm.appGroups, vm.autoAppGroups, vm::refreshAutoAppGroups,
+                locked = { vm.blockLocked(BlockKind.UninstallBlocked, it, true) },
+                addLocked = vm.blockKindLocked(BlockKind.UninstallBlocked)
             )
         }
         composable<DisableUserControl> {
@@ -589,7 +600,9 @@ fun Home(vm: MyViewModel, onLock: () -> Unit) {
                 R.string.disable_user_control, vm.ucdPackages, vm::getUcdPackages,
                 vm::setPackageUcd, ::navigateUp, vm.chosenPackage, ::choosePackage,
                 ::navigateToAppGroups, vm.appGroups, vm.autoAppGroups, vm::refreshAutoAppGroups,
-                R.string.info_disable_user_control
+                R.string.info_disable_user_control,
+                locked = { vm.blockLocked(BlockKind.Ucd, it, true) },
+                addLocked = vm.blockKindLocked(BlockKind.Ucd)
             )
         }
         composable<PermissionsManager> {
@@ -605,7 +618,9 @@ fun Home(vm: MyViewModel, onLock: () -> Unit) {
             PackageFunctionScreen(
                 R.string.disable_metered_data, vm.mddPackages, vm::getMddPackages,
                 vm::setPackageMdd, ::navigateUp, vm.chosenPackage, ::choosePackage,
-                ::navigateToAppGroups, vm.appGroups, vm.autoAppGroups, vm::refreshAutoAppGroups
+                ::navigateToAppGroups, vm.appGroups, vm.autoAppGroups, vm::refreshAutoAppGroups,
+                locked = { vm.blockLocked(BlockKind.Mdd, it, true) },
+                addLocked = vm.blockKindLocked(BlockKind.Mdd)
             )
         }
         composable<ClearAppStorage> {
@@ -734,11 +749,13 @@ fun Home(vm: MyViewModel, onLock: () -> Unit) {
             UserRestrictionScreen(vm::getUserRestrictions, ::navigateUp, ::navigate)
         }
         composable<UserRestrictionEditor> {
-            UserRestrictionEditorScreen(vm.userRestrictions, vm::setUserRestriction, ::navigateUp)
+            UserRestrictionEditorScreen(vm.userRestrictions, vm::setUserRestriction,
+                vm::restrictionLocked, ::navigateUp)
         }
         composable<UserRestrictionOptions> {
             UserRestrictionOptionsScreen(it.toRoute(), vm.userRestrictions,
-                vm::setUserRestriction, vm::createUserRestrictionShortcut, ::navigateUp)
+                vm::setUserRestriction, vm::createUserRestrictionShortcut, vm::restrictionLocked,
+                ::navigateUp)
         }
 
         composable<PolicyToggles> {
@@ -859,11 +876,12 @@ private fun HomeScreen(restricted: Boolean, onNavigate: (Any) -> Unit, onLock: (
                     ))
                 },
                 actions = {
+                    // Leaving the user profile is one more thing to do here, not something to do
+                    // instead of reaching the working modes
                     if (restricted) {
                         IconButton(onLock) { Icon(painterResource(R.drawable.lock_fill0), null) }
-                    } else {
-                        IconButton({ onNavigate(WorkModes(true)) }) { Icon(painterResource(R.drawable.security_fill0), null) }
                     }
+                    IconButton({ onNavigate(WorkModes(true)) }) { Icon(painterResource(R.drawable.security_fill0), null) }
                     IconButton({ onNavigate(Settings) }) { Icon(Icons.Default.Settings, null) }
                 },
                 scrollBehavior = sb

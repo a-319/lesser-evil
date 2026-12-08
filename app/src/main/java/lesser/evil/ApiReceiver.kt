@@ -20,12 +20,14 @@ class ApiReceiver: BroadcastReceiver() {
             try {
                 @SuppressWarnings("NewApi")
                 when(intent.action?.removePrefix("lesser.evil.action.")) {
-                    "HIDE" -> Privilege.DPM.setApplicationHidden(Privilege.DAR, app, true)
-                    "UNHIDE" -> Privilege.DPM.setApplicationHidden(Privilege.DAR, app, false)
-                    "SUSPEND" -> Privilege.DPM.setPackagesSuspended(Privilege.DAR, arrayOf(app), true)
-                    "UNSUSPEND" -> Privilege.DPM.setPackagesSuspended(Privilege.DAR, arrayOf(app), false)
-                    "ADD_USER_RESTRICTION" -> { Privilege.DPM.addUserRestriction(Privilege.DAR, restriction) }
-                    "CLEAR_USER_RESTRICTION" -> { Privilege.DPM.clearUserRestriction(Privilege.DAR, restriction) }
+                    // These change the same blocks the user profile can own, so each one records
+                    // the change: it belongs to the admin API caller, never to the user profile
+                    "HIDE" -> setHidden(app, true)
+                    "UNHIDE" -> setHidden(app, false)
+                    "SUSPEND" -> setSuspended(app, true)
+                    "UNSUSPEND" -> setSuspended(app, false)
+                    "ADD_USER_RESTRICTION" -> setRestriction(restriction, true)
+                    "CLEAR_USER_RESTRICTION" -> setRestriction(restriction, false)
                     "SET_PERMISSION_DEFAULT" -> {
                         Privilege.DPM.setPermissionGrantState(
                             Privilege.DAR, app!!, permission!!,
@@ -46,24 +48,16 @@ class ApiReceiver: BroadcastReceiver() {
                     }
                     "LOCK" -> { Privilege.DPM.lockNow() }
                     "REBOOT" -> { Privilege.DPM.reboot(Privilege.DAR) }
-                    "SET_CAMERA_DISABLED" -> {
-                        Privilege.DPM.setCameraDisabled(Privilege.DAR, true)
-                    }
-                    "SET_CAMERA_ENABLED" -> {
-                        Privilege.DPM.setCameraDisabled(Privilege.DAR, false)
-                    }
+                    "SET_CAMERA_DISABLED" -> setDeviceState(DeviceState.Camera, true)
+                    "SET_CAMERA_ENABLED" -> setDeviceState(DeviceState.Camera, false)
                     "SET_USB_DISABLED" -> {
                         Privilege.DPM.isUsbDataSignalingEnabled = false
                     }
                     "SET_USB_ENABLED" -> {
                         Privilege.DPM.isUsbDataSignalingEnabled = true
                     }
-                    "SET_SCREEN_CAPTURE_DISABLED" -> {
-                        Privilege.DPM.setScreenCaptureDisabled(Privilege.DAR, true)
-                    }
-                    "SET_SCREEN_CAPTURE_ENABLED" -> {
-                        Privilege.DPM.setScreenCaptureDisabled(Privilege.DAR, false)
-                    }
+                    "SET_SCREEN_CAPTURE_DISABLED" -> setDeviceState(DeviceState.ScreenCapture, true)
+                    "SET_SCREEN_CAPTURE_ENABLED" -> setDeviceState(DeviceState.ScreenCapture, false)
                     else -> {
                         log += "\nInvalid action"
                     }
@@ -77,6 +71,22 @@ class ApiReceiver: BroadcastReceiver() {
             log += "\nUnauthorized"
         }
         Log.d(TAG, log)
+    }
+    // The API is an admin surface: it is authenticated by the API key, which only the admin has
+    private fun setHidden(app: String?, hidden: Boolean) {
+        if (app.isNullOrEmpty()) return
+        PolicyGateway.setBlock(Actor.Admin, BlockKind.Hidden, app, hidden)
+    }
+    private fun setSuspended(app: String?, suspended: Boolean) {
+        if (app.isNullOrEmpty()) return
+        PolicyGateway.setBlock(Actor.Admin, BlockKind.Suspended, app, suspended)
+    }
+    private fun setRestriction(restriction: String?, set: Boolean) {
+        if (restriction.isNullOrEmpty()) return
+        PolicyGateway.setBlock(Actor.Admin, BlockKind.UserRestriction, restriction, set)
+    }
+    private fun setDeviceState(state: DeviceState, blocked: Boolean) {
+        PolicyGateway.setBlock(Actor.Admin, BlockKind.DeviceState, state.key, blocked)
     }
     companion object {
         private const val TAG = "API"

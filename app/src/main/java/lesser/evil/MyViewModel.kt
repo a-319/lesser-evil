@@ -147,60 +147,67 @@ class MyViewModel(application: Application): AndroidViewModel(application) {
     val myRepo = getApplication<MyApplication>().myRepo
     val PM = application.packageManager
 
-    /**
-     * Blocks the admin profile had in place at the moment the user profile was entered.
-     * In restricted mode the user profile may add its own blocks and remove those, but may
-     * never lift a block that is part of this baseline.
-     */
-    class AdminBaseline(
-        val hidden: Set<String>, val suspended: Set<String>, val uninstallBlocked: Set<String>,
-        val userControlDisabled: Set<String>, val meteredDataDisabled: Set<String>,
-        val userRestrictions: Set<String>
-    )
     /** True when the app was entered as the user profile (without the lock password) */
     val restrictedMode = MutableStateFlow(false)
-    private var adminBaseline: AdminBaseline? = null
+    /** Which child profile the session belongs to; one profile for now, ready for several */
+    private val childProfile = MutableStateFlow(Actor.Child())
 
-    @SuppressLint("NewApi")
+    /** Who this session acts as. Every policy change is made in this name */
+    val actor: Actor get() = if (restrictedMode.value) childProfile.value else Actor.Admin
+
+    /** The same identity as a shortcut carries, so a pinned shortcut acts as whoever made it */
+    private val actorProfile: Int
+        get() = (actor as? Actor.Child)?.profileId ?: ShortcutUtils.ADMIN_PROFILE
+
     fun enterRestrictedMode() {
-        val apps = PM.getInstalledApplications(getInstalledAppsFlags)
-        val hidden = mutableSetOf<String>()
-        val suspended = mutableSetOf<String>()
-        val uninstallBlocked = mutableSetOf<String>()
-        apps.forEach {
-            val p = it.packageName
-            if (DPM.isApplicationHidden(DAR, p)) hidden += p
-            if (VERSION.SDK_INT >= 24 && DPM.isPackageSuspended(DAR, p)) suspended += p
-            if (DPM.isUninstallBlocked(DAR, p)) uninstallBlocked += p
-        }
-        val ucd = if (VERSION.SDK_INT >= 30) DPM.getUserControlDisabledPackages(DAR).toSet() else emptySet()
-        val mdd = if (VERSION.SDK_INT >= 28) DPM.getMeteredDataDisabledPackages(DAR).toSet() else emptySet()
-        val restrictions = if (VERSION.SDK_INT >= 24) {
-            val bundle = DPM.getUserRestrictions(DAR)
-            bundle.keySet().filter { bundle.getBoolean(it) }.toSet()
-        } else emptySet()
-        adminBaseline = AdminBaseline(hidden, suspended, uninstallBlocked, ucd, mdd, restrictions)
         restrictedMode.value = true
     }
     fun exitRestrictedMode() {
-        adminBaseline = null
         restrictedMode.value = false
     }
-    /** True (and toasts) if restricted mode may not remove the admin block on [key] from [baseline] */
-    private fun adminProtected(baseline: Set<String>?, key: String): Boolean {
-        if (restrictedMode.value && baseline?.contains(key) == true) {
-            application.popToast(R.string.cannot_modify_admin_block)
-            return true
-        }
-        return false
+    /** Says out loud why the gateway turned a change down */
+    private fun report(denial: PolicyGateway.Denial?) {
+        application.popToast(
+            when (denial) {
+                null -> return
+                is PolicyGateway.Denial.TemporarilyLifted -> R.string.controlled_by_lock_task
+                is PolicyGateway.Denial.HeldByAutomation -> R.string.controlled_by_mode_switch
+                is PolicyGateway.Denial.LockedUntil -> R.string.locked_until_time
+                is PolicyGateway.Denial.Failed -> R.string.failed
+                else -> R.string.cannot_modify_admin_block
+            }
+        )
     }
-    /** Packages from [keys] whose block the admin owns - filtered out of a user-profile removal */
-    private fun filterAdminProtected(baseline: Set<String>?, keys: List<String>): List<String> {
-        if (!restrictedMode.value) return keys
-        val allowed = keys.filter { baseline?.contains(it) != true }
-        if (allowed.size != keys.size) application.popToast(R.string.cannot_modify_admin_block)
-        return allowed
+    /** Sets one block as this session, saying why if it was refused */
+    private fun setBlock(kind: BlockKind, key: String, blocked: Boolean): Boolean {
+        val denial = PolicyGateway.setBlock(actor, kind, key, blocked)
+        report(denial)
+        return denial == null
     }
+    /** Sets several blocks as this session, saying once why any were refused */
+    private fun setBlocks(kind: BlockKind, keys: List<String>, blocked: Boolean) {
+        val refused = PolicyGateway.setBlocks(actor, kind, keys, blocked)
+        report(refused.values.firstOrNull())
+    }
+    /**
+     * Whether this session may not change [key] away from [blocked]. Screens ask before drawing a
+     * control, so a function the admin turned on reaches the user profile greyed out and inert
+     * instead of looking available and failing. The admin is never told no, so nothing is greyed
+     * out for it.
+     */
+    fun blockLocked(kind: BlockKind, key: String, blocked: Boolean): Boolean =
+        PolicyGateway.lockedFor(actor, kind, key, blocked)
+    /** The same question about a user restriction, as a reference a screen can hold */
+    fun restrictionLocked(id: String, state: Boolean): Boolean =
+        blockLocked(BlockKind.UserRestriction, id, state)
+    /** Whether nothing of [kind] may be added to by this session */
+    fun blockKindLocked(kind: BlockKind): Boolean = PolicyGateway.kindLockedFor(actor, kind)
+    /** Sets a device-wide state as this session, saying why if it was refused */
+    private fun setDeviceState(state: DeviceState, blocked: Boolean): Boolean =
+        setBlock(BlockKind.DeviceState, state.key, blocked)
+    /** Whether this session may not change [state] away from [blocked] */
+    fun deviceStateLocked(state: DeviceState, blocked: Boolean): Boolean =
+        blockLocked(BlockKind.DeviceState, state.key, blocked)
     /** True (and toasts) if the current session may not perform an admin-only operation */
     private fun adminOnly(): Boolean {
         if (restrictedMode.value) {
@@ -323,10 +330,7 @@ class MyViewModel(application: Application): AndroidViewModel(application) {
     }
     @RequiresApi(24)
     fun setPackageSuspended(packages: List<String>, status: Boolean) {
-        // Adding a block is always allowed; removing one is denied for admin-owned packages
-        val effective = if (status) packages
-        else filterAdminProtected(adminBaseline?.suspended, packages)
-        if (effective.isNotEmpty()) DPM.setPackagesSuspended(DAR, effective.toTypedArray(), status)
+        setBlocks(BlockKind.Suspended, packages, status)
         getSuspendedPackaged()
     }
 
@@ -337,11 +341,7 @@ class MyViewModel(application: Application): AndroidViewModel(application) {
         }.map { getAppInfo(it) }
     }
     fun setPackageHidden(packages: List<String>, status: Boolean) {
-        val effective = if (status) packages
-        else filterAdminProtected(adminBaseline?.hidden, packages)
-        for (name in effective) {
-            DPM.setApplicationHidden(DAR, name, status)
-        }
+        setBlocks(BlockKind.Hidden, packages, status)
         getHiddenPackages()
     }
 
@@ -353,11 +353,7 @@ class MyViewModel(application: Application): AndroidViewModel(application) {
         }.map { getAppInfo(it) }
     }
     fun setPackageUb(packages: List<String>, status: Boolean) {
-        val effective = if (status) packages
-        else filterAdminProtected(adminBaseline?.uninstallBlocked, packages)
-        for (name in effective) {
-            DPM.setUninstallBlocked(DAR, name, status)
-        }
+        setBlocks(BlockKind.UninstallBlocked, packages, status)
         getUbPackages()
     }
 
@@ -371,14 +367,7 @@ class MyViewModel(application: Application): AndroidViewModel(application) {
     }
     @RequiresApi(30)
     fun setPackageUcd(packages: List<String>, status: Boolean) {
-        val effective = if (status) packages
-        else filterAdminProtected(adminBaseline?.userControlDisabled, packages)
-        DPM.setUserControlDisabledPackages(
-            DAR,
-            ucdPackages.value.map { it.name }.run {
-                if (status) plus(effective) else minus(effective)
-            }
-        )
+        setBlocks(BlockKind.Ucd, packages, status)
         getUcdPackages()
     }
 
@@ -426,13 +415,7 @@ class MyViewModel(application: Application): AndroidViewModel(application) {
     }
     @RequiresApi(28)
     fun setPackageMdd(packages: List<String>, status: Boolean) {
-        val effective = if (status) packages
-        else filterAdminProtected(adminBaseline?.meteredDataDisabled, packages)
-        DPM.setMeteredDataDisabledPackages(
-            DAR, mddPackages.value.map { it.name }.run {
-                if (status) plus(effective) else minus(effective)
-            }
-        )
+        setBlocks(BlockKind.Mdd, packages, status)
         getMddPackages()
     }
 
@@ -660,36 +643,27 @@ class MyViewModel(application: Application): AndroidViewModel(application) {
     // Application details
     @RequiresApi(24)
     fun adSetPackageSuspended(name: String, status: Boolean) {
-        if (!status && adminProtected(adminBaseline?.suspended, name)) return
-        try {
-            DPM.setPackagesSuspended(DAR, arrayOf(name), status)
-            appStatus.update { it.copy(suspend = DPM.isPackageSuspended(DAR, name)) }
-        } catch (_: Exception) {}
+        setBlock(BlockKind.Suspended, name, status)
+        appStatus.update { it.copy(suspend = DPM.isPackageSuspended(DAR, name)) }
     }
     fun adSetPackageHidden(name: String, status: Boolean) {
-        if (!status && adminProtected(adminBaseline?.hidden, name)) return
-        DPM.setApplicationHidden(DAR, name, status)
+        setBlock(BlockKind.Hidden, name, status)
         appStatus.update { it.copy(hide = DPM.isApplicationHidden(DAR, name)) }
     }
     fun adSetPackageUb(name: String, status: Boolean) {
-        if (!status && adminProtected(adminBaseline?.uninstallBlocked, name)) return
-        DPM.setUninstallBlocked(DAR, name, status)
+        setBlock(BlockKind.UninstallBlocked, name, status)
         appStatus.update { it.copy(uninstallBlocked = DPM.isUninstallBlocked(DAR, name)) }
     }
     @RequiresApi(30)
     fun adSetPackageUcd(name: String, status: Boolean) {
-        if (!status && adminProtected(adminBaseline?.userControlDisabled, name)) return
-        DPM.setUserControlDisabledPackages(DAR,
-            DPM.getUserControlDisabledPackages(DAR).run { if (status) plus(name) else minus(name) })
+        setBlock(BlockKind.Ucd, name, status)
         appStatus.update {
             it.copy(userControlDisabled = name in DPM.getUserControlDisabledPackages(DAR))
         }
     }
     @RequiresApi(28)
     fun adSetPackageMdd(name: String, status: Boolean) {
-        if (!status && adminProtected(adminBaseline?.meteredDataDisabled, name)) return
-        DPM.setMeteredDataDisabledPackages(DAR,
-            DPM.getMeteredDataDisabledPackages(DAR).run { if (status) plus(name) else minus(name) })
+        setBlock(BlockKind.Mdd, name, status)
         appStatus.update {
             it.copy(meteredDataDisabled = name in DPM.getMeteredDataDisabledPackages(DAR))
         }
@@ -732,41 +706,25 @@ class MyViewModel(application: Application): AndroidViewModel(application) {
     // Details of several applications
     @RequiresApi(24)
     fun adSetPackagesSuspended(packages: List<String>, status: Boolean) {
-        val effective = if (status) packages
-        else filterAdminProtected(adminBaseline?.suspended, packages)
-        try {
-            if (effective.isNotEmpty()) DPM.setPackagesSuspended(DAR, effective.toTypedArray(), status)
-        } catch (_: Exception) {}
+        setBlocks(BlockKind.Suspended, packages, status)
         getAppsStatus(packages)
     }
     fun adSetPackagesHidden(packages: List<String>, status: Boolean) {
-        val effective = if (status) packages
-        else filterAdminProtected(adminBaseline?.hidden, packages)
-        for (name in effective) DPM.setApplicationHidden(DAR, name, status)
+        setBlocks(BlockKind.Hidden, packages, status)
         getAppsStatus(packages)
     }
     fun adSetPackagesUb(packages: List<String>, status: Boolean) {
-        val effective = if (status) packages
-        else filterAdminProtected(adminBaseline?.uninstallBlocked, packages)
-        for (name in effective) DPM.setUninstallBlocked(DAR, name, status)
+        setBlocks(BlockKind.UninstallBlocked, packages, status)
         getAppsStatus(packages)
     }
     @RequiresApi(30)
     fun adSetPackagesUcd(packages: List<String>, status: Boolean) {
-        val effective = if (status) packages
-        else filterAdminProtected(adminBaseline?.userControlDisabled, packages)
-        DPM.setUserControlDisabledPackages(DAR, DPM.getUserControlDisabledPackages(DAR).run {
-            if (status) plus(effective).distinct() else minus(effective.toSet())
-        })
+        setBlocks(BlockKind.Ucd, packages, status)
         getAppsStatus(packages)
     }
     @RequiresApi(28)
     fun adSetPackagesMdd(packages: List<String>, status: Boolean) {
-        val effective = if (status) packages
-        else filterAdminProtected(adminBaseline?.meteredDataDisabled, packages)
-        DPM.setMeteredDataDisabledPackages(DAR, DPM.getMeteredDataDisabledPackages(DAR).run {
-            if (status) plus(effective).distinct() else minus(effective.toSet())
-        })
+        setBlocks(BlockKind.Mdd, packages, status)
         getAppsStatus(packages)
     }
     @RequiresApi(28)
@@ -1147,40 +1105,97 @@ class MyViewModel(application: Application): AndroidViewModel(application) {
     }
 
     val policyToggles = MutableStateFlow(emptyList<PolicyToggle>())
+    // Must stay below the property: initializers run in declaration order, so loading from an
+    // init block placed higher up would write to a field that is still null
+    init {
+        getPolicyToggles()
+    }
     fun getPolicyToggles() {
         policyToggles.value = myRepo.getPolicyToggles()
     }
     fun switchPolicyToggle(id: Int, state: Boolean): Boolean {
-        val toggle = policyToggles.value.find { it.id == id } ?: return false
+        // Read the stored row rather than the cached list: a launcher shortcut can flip a switch
+        // while this ViewModel stays alive, and taking a snapshot over an already enforced state
+        // would record that enforced state as the one to go back to
+        val toggle = myRepo.getPolicyToggle(id) ?: return false
         if (restrictedMode.value && !toggle.userAllowed) return false
-        val result = PolicyToggleManager.apply(application, toggle.policies, state)
-        myRepo.setPolicyToggleEnabled(id, state)
-        ShortcutUtils.updatePolicyToggleShortcut(application, id, toggle.name, state)
+        if (toggle.enabled == state) {
+            // Already where it was asked to be; refresh so a stale screen catches up
+            getPolicyToggles()
+            return true
+        }
+        // Lock task mode restores the apps it lifted when the session ends, without consulting the
+        // switches. Flipping one that targets a lifted app now would be undone by that restoration
+        if (PolicyToggleManager.touchesLockTaskLift(toggle.policies)) {
+            application.popToast(R.string.controlled_by_lock_task)
+            return false
+        }
+        var persisted = toggle.enabled
+        val result = if (state) {
+            // Store the snapshot before applying, so even a partly applied switch can be undone
+            myRepo.setPolicyToggleEnabled(id, true, PolicyToggleManager.captureBackup(toggle.policies))
+            persisted = true
+            PolicyToggleManager.apply(application, toggle.policies, true, id = id)
+        } else {
+            // Give up the snapshot only once everything was restored, so a failure can be retried
+            val restored =
+                PolicyToggleManager.apply(application, toggle.policies, false, toggle.backup, id)
+            if (restored) {
+                myRepo.setPolicyToggleEnabled(id, false, "")
+                persisted = false
+            }
+            restored
+        }
+        ShortcutUtils.updatePolicyToggleShortcut(application, id, toggle.name, persisted)
         getPolicyToggles()
         return result
     }
     fun setPolicyToggle(id: Int?, name: String, policies: List<TogglePolicy>, userAllowed: Boolean): Boolean {
         if (restrictedMode.value) return false
-        val enabled = id != null && policyToggles.value.find { it.id == id }?.enabled == true
+        // From the stored row, for the same reason as switchPolicyToggle
+        val existing = if (id == null) null else myRepo.getPolicyToggle(id)
+        if (id != null && existing != null && existing.enabled) {
+            // Put the old policy set back before saving the new one: policies dropped in this edit
+            // would otherwise stay enforced forever, and the new snapshot has to be taken from the
+            // app's own configuration rather than from the state the old policies left behind.
+            // If that fails, keep the stored policies and snapshot so the edit can be retried
+            // instead of stranding an enforced policy with no way back.
+            if (!PolicyToggleManager.apply(application, existing.policies, false, existing.backup, id)) {
+                getPolicyToggles()
+                return false
+            }
+            myRepo.setPolicyToggle(id, name, true, userAllowed, policies)
+            ShortcutUtils.updatePolicyToggleShortcut(application, id, name, true)
+            myRepo.setPolicyToggleEnabled(id, true, PolicyToggleManager.captureBackup(policies))
+            val result = PolicyToggleManager.apply(application, policies, true, id = id)
+            getPolicyToggles()
+            return result
+        }
+        val enabled = existing?.enabled == true
         myRepo.setPolicyToggle(id, name, enabled, userAllowed, policies)
         if (id != null) ShortcutUtils.updatePolicyToggleShortcut(application, id, name, enabled)
         getPolicyToggles()
-        return if (enabled) PolicyToggleManager.apply(application, policies, true) else true
+        return true
     }
     fun deletePolicyToggle(id: Int) {
         if (restrictedMode.value) return
-        val toggle = policyToggles.value.find { it.id == id }
+        val toggle = myRepo.getPolicyToggle(id)
         if (toggle?.enabled == true) {
-            PolicyToggleManager.apply(application, toggle.policies, false)
+            PolicyToggleManager.apply(application, toggle.policies, false, toggle.backup, id)
         }
         myRepo.deletePolicyToggle(id)
+        // The switch is gone, so nothing holds the blocks it owned any more
+        BlockOwnership.releaseAutomation("switch:$id")
         ShortcutUtils.disablePolicyToggleShortcut(application, id)
         getPolicyToggles()
     }
     fun createPolicyToggleShortcut(id: Int): Boolean {
-        if (restrictedMode.value) return false
-        val toggle = policyToggles.value.find { it.id == id } ?: return false
-        return ShortcutUtils.setPolicyToggleShortcut(application, id, toggle.name, toggle.enabled)
+        val toggle = myRepo.getPolicyToggle(id) ?: return false
+        // A profile may pin whatever it may flip here, and the shortcut then does the same thing
+        if (restrictedMode.value && !toggle.userAllowed) return false
+        return ShortcutUtils.setPolicyToggleShortcut(
+            application, id, toggle.name, toggle.enabled, actorProfile
+        )
     }
 
     @RequiresApi(24)
@@ -1255,27 +1270,43 @@ class MyViewModel(application: Application): AndroidViewModel(application) {
         )
     }
     fun setCameraDisabled(disabled: Boolean) {
-        DPM.setCameraDisabled(DAR, disabled)
-        ShortcutUtils.setShortcut(application, MyShortcut.DisableCamera, !disabled)
-        systemOptionsStatus.update { it.copy(cameraDisabled = DPM.getCameraDisabled(null)) }
+        setDeviceState(DeviceState.Camera, disabled)
+        val state = DPM.getCameraDisabled(null)
+        ShortcutUtils.setShortcut(application, MyShortcut.DisableCamera, !state)
+        systemOptionsStatus.update { it.copy(cameraDisabled = state) }
     }
     fun setScreenCaptureDisabled(disabled: Boolean) {
-        DPM.setScreenCaptureDisabled(DAR, disabled)
+        setDeviceState(DeviceState.ScreenCapture, disabled)
         systemOptionsStatus.update {
             it.copy(screenCaptureDisabled = DPM.getScreenCaptureDisabled(null))
         }
     }
     fun setStatusBarDisabled(disabled: Boolean) {
+        // The state is only readable from 34 on, and a block that cannot be read cannot be owned
+        // either - the gateway confirms every change against the device. Below that it stays the
+        // admin's, which is the same answer ownership would give for a block nobody recorded
+        if (VERSION.SDK_INT >= 34) {
+            if (!setDeviceState(DeviceState.StatusBar, disabled)) return
+            systemOptionsStatus.update { it.copy(statusBarDisabled = DPM.isStatusBarDisabled) }
+            return
+        }
+        if (adminOnly()) return
         val result = DPM.setStatusBarDisabled(DAR, disabled)
         if (result) systemOptionsStatus.update { it.copy(statusBarDisabled = disabled) }
     }
+    // How the device is administered is the admin's, not a block anyone can own a piece of: there
+    // is nothing here a profile could have set and be entitled to unset. The clock especially -
+    // a profile that can move it, or stop it being set for it, can sit out any limit that ends at
+    // a time. Refused here as well as greyed out on the screen, so no other caller slips past
     @RequiresApi(30)
     fun setAutoTimeEnabled(enabled: Boolean) {
+        if (adminOnly()) return
         DPM.setAutoTimeEnabled(DAR, enabled)
         systemOptionsStatus.update { it.copy(autoTimeEnabled = DPM.getAutoTimeEnabled(DAR)) }
     }
     @RequiresApi(30)
     fun setAutoTimeZoneEnabled(enabled: Boolean) {
+        if (adminOnly()) return
         DPM.setAutoTimeZoneEnabled(DAR, enabled)
         systemOptionsStatus.update {
             it.copy(autoTimeZoneEnabled = DPM.getAutoTimeZoneEnabled(DAR))
@@ -1283,22 +1314,26 @@ class MyViewModel(application: Application): AndroidViewModel(application) {
     }
     @Suppress("DEPRECATION")
     fun setAutoTimeRequired(required: Boolean) {
+        if (adminOnly()) return
         DPM.setAutoTimeRequired(DAR, required)
         systemOptionsStatus.update { it.copy(autoTimeRequired = DPM.autoTimeRequired) }
     }
     fun setMasterVolumeMuted(muted: Boolean) {
-        DPM.setMasterVolumeMuted(DAR, muted)
-        ShortcutUtils.setShortcut(application, MyShortcut.Mute, !muted)
-        systemOptionsStatus.update { it.copy(masterVolumeMuted = DPM.isMasterVolumeMuted(DAR)) }
+        setDeviceState(DeviceState.MasterVolume, muted)
+        val state = DPM.isMasterVolumeMuted(DAR)
+        ShortcutUtils.setShortcut(application, MyShortcut.Mute, !state)
+        systemOptionsStatus.update { it.copy(masterVolumeMuted = state) }
     }
     @RequiresApi(26)
     fun setBackupServiceEnabled(enabled: Boolean) {
+        if (adminOnly()) return
         DPM.setBackupServiceEnabled(DAR, enabled)
         systemOptionsStatus.update {
             it.copy(backupServiceEnabled = DPM.isBackupServiceEnabled(DAR))
         }
     }
     fun setBtContactSharingDisabled(disabled: Boolean) {
+        if (adminOnly()) return
         DPM.setBluetoothContactSharingDisabled(DAR, disabled)
         systemOptionsStatus.update {
             it.copy(btContactSharingDisabled = DPM.getBluetoothContactSharingDisabled(DAR))
@@ -1306,6 +1341,7 @@ class MyViewModel(application: Application): AndroidViewModel(application) {
     }
     @RequiresApi(30)
     fun setCommonCriteriaModeEnabled(enabled: Boolean) {
+        if (adminOnly()) return
         DPM.setCommonCriteriaModeEnabled(DAR, enabled)
         systemOptionsStatus.update {
             it.copy(commonCriteriaMode = DPM.isCommonCriteriaModeEnabled(DAR))
@@ -1313,10 +1349,12 @@ class MyViewModel(application: Application): AndroidViewModel(application) {
     }
     @RequiresApi(31)
     fun setUsbSignalEnabled(enabled: Boolean) {
+        if (adminOnly()) return
         DPM.isUsbDataSignalingEnabled = enabled
         systemOptionsStatus.update { it.copy(usbSignalEnabled = DPM.isUsbDataSignalingEnabled) }
     }
     fun setKeyguardDisabled(disabled: Boolean): Boolean {
+        if (adminOnly()) return false
         return DPM.setKeyguardDisabled(DAR, disabled)
     }
     fun lockScreen(evictKey: Boolean) {
@@ -1352,6 +1390,7 @@ class MyViewModel(application: Application): AndroidViewModel(application) {
     }
     @RequiresApi(28)
     fun setTime(time: Long, useCurrentTz: Boolean): Boolean {
+        if (adminOnly()) return false
         val offset = if (useCurrentTz) {
             ZonedDateTime.now(ZoneId.systemDefault()).offset.totalSeconds * 1000L
         } else 0L
@@ -1359,6 +1398,7 @@ class MyViewModel(application: Application): AndroidViewModel(application) {
     }
     @RequiresApi(28)
     fun setTimeZone(tz: String): Boolean {
+        if (adminOnly()) return false
         return DPM.setTimeZone(DAR, tz)
     }
     @RequiresApi(36)
@@ -1367,6 +1407,7 @@ class MyViewModel(application: Application): AndroidViewModel(application) {
     }
     @RequiresApi(36)
     fun setAutoTimePolicy(policy: Int) {
+        if (adminOnly()) return
         DPM.autoTimePolicy = policy
     }
     @RequiresApi(36)
@@ -1375,6 +1416,7 @@ class MyViewModel(application: Application): AndroidViewModel(application) {
     }
     @RequiresApi(36)
     fun setAutoTimeZonePolicy(policy: Int) {
+        if (adminOnly()) return
         DPM.autoTimeZonePolicy = policy
     }
     @RequiresApi(35)
@@ -1397,6 +1439,7 @@ class MyViewModel(application: Application): AndroidViewModel(application) {
     }
     @RequiresApi(34)
     fun setMtePolicy(policy: Int): Boolean {
+        if (adminOnly()) return false
         return try {
             DPM.mtePolicy = policy
             true
@@ -1427,6 +1470,7 @@ class MyViewModel(application: Application): AndroidViewModel(application) {
     }
     @RequiresApi(26)
     fun setLockTaskPackage(name: String, status: Boolean) {
+        if (adminOnly()) return
         DPM.setLockTaskPackages(DAR,
             lockTaskPackages.value.map { it.name }
                 .run { if (status) plus(name) else minus(name) }
@@ -1439,6 +1483,7 @@ class MyViewModel(application: Application): AndroidViewModel(application) {
         packageName: String, activity: String, clearTask: Boolean, showNotification: Boolean,
         showNavigationButtons: Boolean
     ): Boolean {
+        if (adminOnly()) return false
         val result = LockTaskUtils.start(
             application, packageName, activity, clearTask, showNotification, showNavigationButtons
         )
@@ -1458,11 +1503,18 @@ class MyViewModel(application: Application): AndroidViewModel(application) {
         DPM.getLockTaskPackages(DAR).toList(), DPM.getLockTaskFeatures(DAR), showNavigationButtons
     )
     fun addLockTaskProfile(profile: LockTaskProfile): LockTaskProfile {
+        // Profiles decide which apps get lifted, so only the admin may define them; the user
+        // profile may start a saved one, the same way it may flip a switch the admin created
+        if (restrictedMode.value) {
+            application.popToast(R.string.permission_denied)
+            return profile
+        }
         val added = LockTaskUtils.addProfile(profile)
         getLockTaskProfiles()
         return added
     }
     fun deleteLockTaskProfile(id: Int) {
+        if (adminOnly()) return
         LockTaskUtils.deleteProfile(id)
         getLockTaskProfiles()
     }
@@ -1478,6 +1530,7 @@ class MyViewModel(application: Application): AndroidViewModel(application) {
     }
     @RequiresApi(28)
     fun setLockTaskFeatures(flags: Int): String? {
+        if (adminOnly()) return application.getString(R.string.permission_denied)
         try {
             DPM.setLockTaskFeatures(DAR, flags)
             return null
@@ -1622,6 +1675,7 @@ class MyViewModel(application: Application): AndroidViewModel(application) {
     }
     @RequiresApi(24)
     fun setSecurityLoggingEnabled(enabled: Boolean) {
+        if (adminOnly()) return
         DPM.setSecurityLoggingEnabled(DAR, enabled)
     }
     fun exportSecurityLogs(uri: Uri, callback: () -> Unit) {
@@ -1638,6 +1692,7 @@ class MyViewModel(application: Application): AndroidViewModel(application) {
         return myRepo.getSecurityLogsCount().toInt()
     }
     fun deleteSecurityLogs() {
+        if (adminOnly()) return
         myRepo.deleteSecurityLogs()
     }
     var preRebootSecurityLogs = emptyList<SecurityLog.SecurityEvent>()
@@ -1706,7 +1761,16 @@ class MyViewModel(application: Application): AndroidViewModel(application) {
         }
     }
     @RequiresApi(28)
+    /**
+     * Which mode the app works in decides what every other screen is able to do at all, and this
+     * one hands the ownership itself over, so it is the admin's. The callback is still answered,
+     * or the screen is left waiting on a result that never comes.
+     */
     fun activateDoByDhizuku(callback: (Boolean, String?) -> Unit) {
+        if (adminOnly()) {
+            callback(false, null)
+            return
+        }
         DPM.transferOwnership(DAR, MyAdminComponent, null)
         SP.dhizuku = false
         Privilege.initialize(application)
@@ -1714,6 +1778,10 @@ class MyViewModel(application: Application): AndroidViewModel(application) {
         callback(true, null)
     }
     fun activateDhizukuMode(callback: (Boolean, String?) -> Unit) {
+        if (adminOnly()) {
+            callback(false, null)
+            return
+        }
         fun onSucceed() {
             SP.dhizuku = true
             Privilege.initialize(application)
@@ -1800,9 +1868,30 @@ class MyViewModel(application: Application): AndroidViewModel(application) {
         return SP.dhizukuServer
     }
     fun setDhizukuServerEnabled(status: Boolean) {
+        if (adminOnly()) return
         SP.dhizukuServer = status
     }
+    /**
+     * A grant is a block like any other: a profile may make one of its own and take it back, and
+     * an admin's is not its to touch. Checked here as well as greyed on the screen, so a caller
+     * arriving another way is turned down too.
+     */
     fun updateDhizukuClient(info: DhizukuClientInfo) {
+        if (restrictedMode.value) {
+            val existing = myRepo.getDhizukuClient(info.uid, info.signature)
+            if (existing != null && existing.actor is Actor.Admin &&
+                existing.permissions.isNotEmpty()) {
+                application.popToast(R.string.cannot_modify_admin_grant)
+                return
+            }
+            // And it can only pass on what it has itself: never the admin's name, and never the
+            // permissions that hand over the identity rather than ask for a function
+            if (info.actor is Actor.Admin ||
+                info.permissions.any { it !in DhizukuUserPermissions }) {
+                application.popToast(R.string.permission_denied)
+                return
+            }
+        }
         myRepo.setDhizukuClient(info)
         dhizukuClients.update { list ->
             val ml = list.toMutableList()
@@ -1920,24 +2009,14 @@ class MyViewModel(application: Application): AndroidViewModel(application) {
         userRestrictions.value = bundle.keySet().associateWith { bundle.getBoolean(it) }
     }
     fun setUserRestriction(name: String, state: Boolean): Boolean {
-        // The user profile may add restrictions, but not lift ones the admin set
-        if (!state && adminProtected(adminBaseline?.userRestrictions, name)) return false
-        return try {
-            if (state) {
-                DPM.addUserRestriction(DAR, name)
-            } else {
-                DPM.clearUserRestriction(DAR, name)
-            }
-            userRestrictions.update { it.plus(name to state) }
-            ShortcutUtils.updateUserRestrictionShortcut(application, name, !state, true)
-            true
-        } catch (_: SecurityException) {
-            false
-        }
+        if (!setBlock(BlockKind.UserRestriction, name, state)) return false
+        userRestrictions.update { it.plus(name to state) }
+        ShortcutUtils.updateUserRestrictionShortcut(application, name, !state, true)
+        return true
     }
     fun createUserRestrictionShortcut(id: String): Boolean {
         return ShortcutUtils.setUserRestrictionShortcut(
-            application, id, userRestrictions.value[id] ?: true
+            application, id, userRestrictions.value[id] ?: true, actorProfile
         )
     }
     fun createWorkProfile(options: CreateWorkProfileOptions): Intent {

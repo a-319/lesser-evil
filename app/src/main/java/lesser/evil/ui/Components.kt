@@ -61,6 +61,9 @@ import lesser.evil.R
 import lesser.evil.adaptiveInsets
 import lesser.evil.zhCN
 
+/** What the platform fades disabled content to, for the parts that do not fade themselves. */
+const val DisabledAlpha = 0.38F
+
 @Composable
 fun FunctionItem(
     @StringRes title: Int,
@@ -208,12 +211,13 @@ fun SwitchItem(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = onClickBlank != null, onClick = onClickBlank?:{})
+            .clickable(enabled = enabled && onClickBlank != null, onClick = onClickBlank?:{})
             .padding(start = if(padding) 25.dp else 0.dp, end = if(padding) 15.dp else 0.dp, top = 5.dp, bottom = 5.dp)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.align(Alignment.CenterStart)
+            // A disabled switch greys itself; the label beside it has to be told to
+            modifier = Modifier.align(Alignment.CenterStart).alpha(if(enabled) 1F else DisabledAlpha)
         ) {
             if(icon != null) Icon(
                 painter = painterResource(icon),
@@ -234,17 +238,21 @@ fun SwitchItem(
 
 @Composable
 fun SwitchItem(
-    title: Int, state: Boolean, onCheckedChange: (Boolean) -> Unit, icon: Int? = null
+    title: Int, state: Boolean, onCheckedChange: (Boolean) -> Unit, icon: Int? = null,
+    enabled: Boolean = true
 ) {
     Row(
         Modifier.fillMaxWidth().padding(25.dp, 5.dp, 15.dp, 5.dp),
         Arrangement.SpaceBetween, Alignment.CenterVertically
     ) {
-        Row(Modifier.weight(1F), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.weight(1F).alpha(if (enabled) 1F else DisabledAlpha),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             if (icon != null) Icon(painterResource(icon), null, Modifier.padding(end = 20.dp))
             Text(stringResource(title), style = typography.titleLarge)
         }
-        Switch(state, onCheckedChange, Modifier.padding(start = 10.dp))
+        Switch(state, onCheckedChange, Modifier.padding(start = 10.dp), enabled = enabled)
     }
 }
 

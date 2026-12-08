@@ -114,6 +114,17 @@
     <string name="dhizuku_server">Dhizuku server</string>
     <string name="request_permission">Request permission</string>
     <string name="allow">Allow</string>
+    <string name="allow_as_admin">Allow as admin</string>
+    <string name="allow_as_user_profile">Allow as user profile</string>
+    <string name="dhizuku_grant_note">As admin, the app can do anything on the device, and the password is needed. As the user profile, it can only do what the user profile can do in this app.</string>
+    <string name="dhizuku_user_grant_unavailable">On this device the app cannot tell which function a client is asking for, so a grant by the user profile cannot be kept to and every such request is refused. Grant as admin or not at all.</string>
+    <string name="dhizuku_user_grant_note">Requests from this app go through the same rules as the buttons in this app: it can block what the user profile may block, and release only what it blocked itself.</string>
+    <string name="cannot_modify_admin_grant">Cannot change a grant made by the admin</string>
+    <string name="dhizuku_acts_as">This app acts as</string>
+    <string name="as_admin">As admin</string>
+    <string name="as_user_profile">As the user profile</string>
+    <string name="granted_by_admin">Granted as admin — full access to the device</string>
+    <string name="granted_by_user_profile">Granted as user profile — limited to what the user profile may do</string>
     <string name="reject">Reject</string>
 
     <!--Receiver-->
@@ -810,11 +821,13 @@
 
     <!--Mode switches-->
     <string name="mode_switches">Mode switches</string>
-    <string name="mode_switches_note">Each switch applies its policies when turned on, and applies the opposite state when turned off. For example, a switch can allow developer options while blocking app installation, and do the reverse when turned off. Long press a switch to pin it to the launcher. Deleting a switch that is turned on will first apply its off state.</string>
+    <string name="mode_switches_note">Each switch describes what happens while it is on - for example allowing developer options while blocking app installation. Turning it off restores whatever was configured in the app before. Long press a switch to pin it to the launcher. Deleting a switch that is on restores its targets first.</string>
     <string name="n_policies">%1$d policies</string>
     <string name="add_policy">Add policy</string>
-    <string name="enforced_while_on">Enforced while the switch is on</string>
-    <string name="enforced_while_off">Enforced while the switch is off</string>
+    <string name="while_the_switch_is_on">While the switch is on</string>
+    <string name="blocked_while_on">Blocked</string>
+    <string name="released_while_on">Released</string>
+    <string name="switch_off_restores_note">Turning the switch off restores whatever is configured in the app, so a block only has to be described here for the time the switch is on.</string>
     <string name="excluded_packages">Excluded packages</string>
     <string name="block_metered_data_note">While enforced, metered data (Wi-Fi and mobile) will be disabled for all apps except the excluded packages. When released, the list that was configured before enforcement is restored.</string>
     <string name="switch_removed">Switch removed</string>
@@ -824,4 +837,7 @@
     <string name="enter_as_user">Enter as user</string>
     <string name="available_to_user_profile">Available to the user profile</string>
     <string name="cannot_modify_admin_block">Cannot undo a restriction set by the admin</string>
+    <string name="controlled_by_mode_switch">Controlled by a mode switch - use the switch to change it</string>
+    <string name="locked_until_time">Locked until the time it was set for</string>
+    <string name="controlled_by_lock_task">Temporarily lifted for lock task mode - it goes back when the session ends</string>
 </resources>

@@ -65,6 +65,7 @@ import lesser.evil.adaptiveInsets
 import lesser.evil.parsePackageNames
 import lesser.evil.popToast
 import lesser.evil.showOperationResultToast
+import lesser.evil.ui.DisabledAlpha
 import lesser.evil.ui.FullWidthCheckBoxItem
 import lesser.evil.ui.FullWidthRadioButtonItem
 import lesser.evil.ui.NavIcon
@@ -84,7 +85,6 @@ fun PolicyTogglesScreen(
 ) {
     val context = LocalContext.current
     val allToggles by toggles.collectAsStateWithLifecycle()
-    val list = if (restricted) allToggles.filter { it.userAllowed } else allToggles
     LaunchedEffect(Unit) { getToggles() }
     Scaffold(
         topBar = {
@@ -101,18 +101,24 @@ fun PolicyTogglesScreen(
         contentWindowInsets = adaptiveInsets()
     ) { paddingValues ->
         LazyColumn(Modifier.fillMaxSize().padding(paddingValues)) {
-            items(list, { it.id }) { toggle ->
+            items(allToggles, { it.id }) { toggle ->
+                // A switch the admin kept to itself is shown rather than hidden, so the profile
+                // can see what exists - but greyed, and with nothing to press: no editing, no
+                // flipping, and no pinning a shortcut that would only be turned down
+                val locked = restricted && !toggle.userAllowed
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .combinedClickable(
-                            enabled = !restricted,
-                            onClick = { onEdit(toggle.id) },
+                        .then(if (locked) Modifier else Modifier.combinedClickable(
+                            // Editing a switch stays with the admin, but any profile that may
+                            // flip one may also pin it, so the shortcut does what the row does
+                            onClick = { if (!restricted) onEdit(toggle.id) },
                             onLongClick = {
                                 if (!onCreateShortcut(toggle.id)) context.popToast(R.string.unsupported)
                             }
-                        )
-                        .padding(HorizontalPadding, 8.dp),
+                        ))
+                        .padding(HorizontalPadding, 8.dp)
+                        .alpha(if (locked) DisabledAlpha else 1F),
                     Arrangement.SpaceBetween, Alignment.CenterVertically
                 ) {
                     Column(Modifier.weight(1F)) {
@@ -126,7 +132,8 @@ fun PolicyTogglesScreen(
                     Switch(
                         toggle.enabled,
                         { context.showOperationResultToast(onSwitch(toggle.id, it)) },
-                        Modifier.padding(start = 8.dp)
+                        Modifier.padding(start = 8.dp),
+                        enabled = !locked
                     )
                 }
             }
@@ -172,35 +179,38 @@ fun EditPolicyToggleScreen(
     var packageInput by rememberSaveable { mutableStateOf("") }
     var lockdown by rememberSaveable { mutableStateOf(false) }
     var excludedInput by rememberSaveable { mutableStateOf("") }
-    var enforceWhenOn by rememberSaveable { mutableStateOf(true) }
+    var blockedWhenOn by rememberSaveable { mutableStateOf(true) }
     var restrictionDialog by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        val pkg = chosenPackage.receive()
-        if (type == TogglePolicyType.BlockMeteredData) {
-            excludedInput = (excludedInput.trim() + "\n" + pkg).trim()
-        } else {
-            packageInput = pkg
+        // The editor adds many policies in a row, so keep taking picker results for as long as
+        // it is on screen instead of consuming only the first one
+        for (pkg in chosenPackage) {
+            if (type == TogglePolicyType.BlockMeteredData) {
+                excludedInput = (excludedInput.trim() + "\n" + pkg).trim()
+            } else {
+                packageInput = pkg
+            }
         }
     }
     fun buildPolicy(): TogglePolicy? = when (type) {
         TogglePolicyType.UserRestriction ->
             if (restrictionId.isNotBlank()) {
-                TogglePolicy.UserRestriction(restrictionId.trim(), enforceWhenOn)
+                TogglePolicy.UserRestriction(restrictionId.trim(), blockedWhenOn)
             } else null
         TogglePolicyType.HideApp ->
             if (packageInput.isValidPackageName) {
-                TogglePolicy.HideApp(packageInput.trim(), enforceWhenOn)
+                TogglePolicy.HideApp(packageInput.trim(), blockedWhenOn)
             } else null
         TogglePolicyType.SuspendApp ->
             if (packageInput.isValidPackageName) {
-                TogglePolicy.SuspendApp(packageInput.trim(), enforceWhenOn)
+                TogglePolicy.SuspendApp(packageInput.trim(), blockedWhenOn)
             } else null
         TogglePolicyType.AlwaysOnVpn ->
             if (packageInput.isValidPackageName) {
-                TogglePolicy.AlwaysOnVpn(packageInput.trim(), lockdown, enforceWhenOn)
+                TogglePolicy.AlwaysOnVpn(packageInput.trim(), lockdown, blockedWhenOn)
             } else null
         TogglePolicyType.BlockMeteredData ->
-            TogglePolicy.BlockMeteredData(parsePackageNames(excludedInput), enforceWhenOn)
+            TogglePolicy.BlockMeteredData(parsePackageNames(excludedInput), blockedWhenOn)
     }
     Scaffold(
         topBar = {
@@ -253,8 +263,8 @@ fun EditPolicyToggleScreen(
                         Text(policyTitle(policy), style = typography.titleMedium)
                         Text(
                             stringResource(
-                                if (policy.enforceWhenOn) R.string.enforced_while_on
-                                else R.string.enforced_while_off
+                                if (policy.blockedWhenOn) R.string.blocked_while_on
+                                else R.string.released_while_on
                             ),
                             style = typography.bodyMedium,
                             color = colorScheme.onBackground.copy(alpha = 0.8F)
@@ -314,12 +324,14 @@ fun EditPolicyToggleScreen(
                 }
             }
             Spacer(Modifier.padding(vertical = 2.dp))
-            FullWidthRadioButtonItem(R.string.enforced_while_on, enforceWhenOn) {
-                enforceWhenOn = true
+            Text(stringResource(R.string.while_the_switch_is_on), style = typography.titleSmall)
+            FullWidthRadioButtonItem(R.string.blocked_while_on, blockedWhenOn) {
+                blockedWhenOn = true
             }
-            FullWidthRadioButtonItem(R.string.enforced_while_off, !enforceWhenOn) {
-                enforceWhenOn = false
+            FullWidthRadioButtonItem(R.string.released_while_on, !blockedWhenOn) {
+                blockedWhenOn = false
             }
+            Notes(R.string.switch_off_restores_note)
             Spacer(Modifier.padding(vertical = 2.dp))
             Button(
                 {

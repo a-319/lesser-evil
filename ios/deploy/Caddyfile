@@ -1,0 +1,17 @@
+# Only what devices and people need is public. NanoMDM's API and the webhook stay on the
+# internal network, where only the lesser.evil server reaches them.
+{$DOMAIN} {
+	encode gzip
+	handle /scep* {
+		reverse_proxy scep:8080
+	}
+	handle /mdm* {
+		reverse_proxy nanomdm:9000
+	}
+	handle /webhook* {
+		respond 404
+	}
+	handle {
+		reverse_proxy server:8080
+	}
+}

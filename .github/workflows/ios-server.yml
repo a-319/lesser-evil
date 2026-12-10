@@ -1,0 +1,34 @@
+name: iOS server
+
+# The server's tests read the Android sources, so a change to either side runs them
+on:
+  push:
+    paths: ["ios/**", "app/src/main/**", ".github/workflows/ios-server.yml"]
+  pull_request:
+    paths: ["ios/**", "app/src/main/**", ".github/workflows/ios-server.yml"]
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ios/server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: ios/server/go.mod
+          cache-dependency-path: ios/server/go.sum
+      - name: Formatted
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; echo "::error::run gofmt -w ."; exit 1; }
+      - run: go vet ./...
+      - name: Tests, including the checks against the Android app
+        run: go test ./...
+      - name: The pages' script parses
+        run: node --check api/web/app.js
+      - name: The images build
+        working-directory: ios/deploy
+        run: |
+          docker build -f Dockerfile.server ../server
+          docker build -f Dockerfile.micromdm .

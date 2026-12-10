@@ -1,0 +1,11 @@
+# NanoMDM and MicroMDM's SCEP server, built from their tagged sources.
+FROM golang:1.24-alpine AS build
+ENV CGO_ENABLED=0 GOBIN=/out
+RUN go install -trimpath -ldflags="-s -w" github.com/micromdm/nanomdm/cmd/nanomdm@v0.9.0 \
+ && go install -trimpath -ldflags="-s -w" github.com/micromdm/scep/v2/cmd/scepserver@v2.3.0
+
+FROM alpine:3.21
+RUN adduser -D -u 10001 mdm && mkdir /depot /db && chown mdm /depot /db
+COPY --from=build /out/ /usr/local/bin/
+COPY scep-entrypoint.sh /usr/local/bin/
+USER mdm

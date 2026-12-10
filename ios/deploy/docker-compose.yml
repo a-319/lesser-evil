@@ -1,0 +1,57 @@
+# lesser.evil for iPhone: the server, NanoMDM, a SCEP server and Caddy for HTTPS.
+# Copy .env.example to .env, fill it in, then: docker compose up -d --build
+# The full walkthrough is in ../README.md.
+services:
+  caddy:
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on: [server, nanomdm, scep]
+
+  scep:
+    build: {context: ., dockerfile: Dockerfile.micromdm}
+    restart: unless-stopped
+    entrypoint: ["/usr/local/bin/scep-entrypoint.sh"]
+    environment:
+      SCEP_CHALLENGE: ${SCEP_CHALLENGE:?set SCEP_CHALLENGE in .env}
+    volumes:
+      - scep-depot:/depot
+
+  nanomdm:
+    build: {context: ., dockerfile: Dockerfile.micromdm}
+    restart: unless-stopped
+    # Waits for the SCEP CA to exist, then trusts the device certificates it issues
+    entrypoint: ["/bin/sh", "-c", "while [ ! -f /depot/depot/ca.pem ]; do sleep 1; done; exec nanomdm -ca /depot/depot/ca.pem -api \"$$NANOMDM_API_KEY\" -storage filekv -storage-dsn /db -webhook-url http://server:8080/webhook -webhook-hmac-key \"$$WEBHOOK_HMAC_KEY\" -listen :9000"]
+    environment:
+      NANOMDM_API_KEY: ${NANOMDM_API_KEY:?set NANOMDM_API_KEY in .env}
+      WEBHOOK_HMAC_KEY: ${WEBHOOK_HMAC_KEY:?set WEBHOOK_HMAC_KEY in .env}
+    volumes:
+      - scep-depot:/depot:ro
+      - nanomdm-db:/db
+    depends_on: [scep]
+
+  server:
+    build: {context: ../server, dockerfile: ../deploy/Dockerfile.server}
+    restart: unless-stopped
+    environment:
+      PUBLIC_URL: https://${DOMAIN}
+      NANOMDM_URL: http://nanomdm:9000
+      NANOMDM_API_KEY: ${NANOMDM_API_KEY}
+      SCEP_CHALLENGE: ${SCEP_CHALLENGE}
+      WEBHOOK_HMAC_KEY: ${WEBHOOK_HMAC_KEY}
+      TZ: ${TZ:-Asia/Jerusalem}
+    volumes:
+      - server-data:/data
+
+volumes:
+  caddy-data:
+  caddy-config:
+  scep-depot:
+  nanomdm-db:
+  server-data:

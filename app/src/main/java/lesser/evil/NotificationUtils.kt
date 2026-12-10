@@ -86,5 +86,7 @@ enum class MyNotificationChannel(val id: String, val text: Int, val importance: 
     LockTaskMode("LockTaskModeSilent", R.string.lock_task_mode, NotificationManagerCompat.IMPORTANCE_LOW),
     Events("Events", R.string.events, NotificationManagerCompat.IMPORTANCE_LOW),
     SecurityLogging("SecurityLogging", R.string.security_logging, NotificationManagerCompat.IMPORTANCE_MIN),
-    NetworkLogging("NetworkLogging", R.string.network_logging, NotificationManagerCompat.IMPORTANCE_MIN)
+    NetworkLogging("NetworkLogging", R.string.network_logging, NotificationManagerCompat.IMPORTANCE_MIN),
+    Profile("Profile", R.string.profiles, NotificationManagerCompat.IMPORTANCE_LOW),
+    ProfileWarning("ProfileWarning", R.string.profile_warnings, NotificationManagerCompat.IMPORTANCE_HIGH)
 }

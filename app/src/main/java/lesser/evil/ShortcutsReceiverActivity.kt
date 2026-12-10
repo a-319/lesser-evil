@@ -1,6 +1,7 @@
 package lesser.evil
 
 import android.app.Activity
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
@@ -18,7 +19,10 @@ class ShortcutsReceiverActivity : Activity() {
     private fun shortcutActor(): Actor {
         if (SP.lockPasswordHash.isNullOrEmpty()) return Actor.Admin
         val profile = intent.getIntExtra("profile", ShortcutUtils.ADMIN_PROFILE)
-        return if (profile >= 0) Actor.Child(profile) else Actor.Automation.Shortcut
+        // A profile's shortcut acts as that profile only while it is the active one; otherwise
+        // its blocks would be left on with nobody's profile to take them off again
+        return if (profile >= 0 && ProfileManager.active()?.id == profile) Actor.Child(profile)
+        else Actor.Automation.Shortcut
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -104,6 +108,42 @@ class ShortcutsReceiverActivity : Activity() {
                             }
                             ShortcutUtils.updatePolicyToggleShortcut(this, id, toggle.name, persisted)
                             applied
+                        }
+                    }
+                    // Turning a profile on only adds restrictions, so a shortcut may always do
+                    // it. If another profile is on, switching is ending that one, which its own
+                    // rule decides; if this one is already on, the app opens on it instead, where
+                    // time can be added or the profile ended
+                    "PROFILE" -> {
+                        val id = intent.getIntExtra("profile", -1)
+                        val minutes = intent.getIntExtra("minutes", 0).takeIf { it > 0 }
+                        val endAction = EndAction.entries.find {
+                            it.name == intent.getStringExtra("end_action")
+                        } ?: EndAction.NoProfile
+                        val name = ProfileManager.profile(id)?.name
+                        if (ProfileManager.active()?.id == id) {
+                            startActivity(Intent(this, MainActivity::class.java)
+                                .putExtra(ProfileNotifications.EXTRA_SHOW_STATUS, true)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            Log.d(TAG, "Received intent: $action")
+                            return
+                        }
+                        val result = ProfileManager.activate(
+                            this, id, minutes, endAction, ActivationSource.Shortcut, Proof.None
+                        )
+                        success = result == ProfileManager.Result.Done
+                        if (success && name != null) {
+                            popToast(
+                                if (minutes == null) getString(R.string.profile_turned_on, name)
+                                else getString(R.string.profile_turned_on_for, name, minutes)
+                            )
+                            Log.d(TAG, "Received intent: $action")
+                            return
+                        }
+                        if (result is ProfileManager.Result.NotAllowed) {
+                            popToast(R.string.profile_switch_not_allowed)
+                            Log.d(TAG, "Received intent: $action")
+                            return
                         }
                     }
                     "LOCK_TASK_PROFILE" -> {

@@ -199,6 +199,33 @@ object ShortcutUtils {
         val shortcut = buildLockTaskProfileShortcut(context, profile)
         return ShortcutManagerCompat.requestPinShortcut(context, shortcut, null)
     }
+    /**
+     * A shortcut that turns [profile] on, for [minutes] or until it is ended, then does
+     * [endAction]. Each length gets its own shortcut, so "30 minutes" and "an hour" can both be
+     * pinned for the same child.
+     */
+    fun setProfileShortcut(
+        context: Context, profile: Profile, minutes: Int?, endAction: EndAction
+    ): Boolean {
+        setShortcutKey()
+        val label = if (minutes == null) profile.name
+        else context.getString(R.string.profile_shortcut_label, profile.name, minutes)
+        val shortcut = ShortcutInfoCompat.Builder(
+            context, "PROFILE-${profile.id}-${minutes ?: 0}-${endAction.name}"
+        )
+            .setIcon(IconCompat.createWithResource(context, R.drawable.person_fill0))
+            .setShortLabel(label)
+            .setIntent(
+                Intent(context, ShortcutsReceiverActivity::class.java)
+                    .setAction("lesser.evil.action.PROFILE")
+                    .putExtra("profile", profile.id)
+                    .putExtra("minutes", minutes ?: 0)
+                    .putExtra("end_action", endAction.name)
+                    .putExtra("key", SP.shortcutKey)
+            )
+            .build()
+        return ShortcutManagerCompat.requestPinShortcut(context, shortcut, null)
+    }
     fun setShortcutKey() {
         if (SP.shortcutKey.isNullOrEmpty()) {
             SP.shortcutKey = generateBase64Key(10)

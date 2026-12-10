@@ -77,7 +77,24 @@ sealed interface ReleaseRule {
 }
 
 @Serializable
-data class BlockRecord(val owner: Actor, val release: ReleaseRule = ReleaseRule.ByOwner)
+data class BlockRecord(
+    val owner: Actor,
+    val release: ReleaseRule = ReleaseRule.ByOwner,
+    /**
+     * Profiles the admin lets lift this block of its own. A profile lifts it only for as long as
+     * it is the active one: the block goes back on when it stops, so letting one child switch
+     * something off does not switch it off for the next.
+     */
+    val allowed: Set<Int> = emptySet(),
+    /** The profile that has this block lifted right now, by [allowed]; null while it is on */
+    val liftedFor: Int? = null
+)
+
+/** A block kept while its profile is not active, to be put back on when it is. */
+@Serializable
+data class StoredBlock(
+    val kind: BlockKind, val key: String, val release: ReleaseRule = ReleaseRule.AdminOnly
+)
 
 /**
  * The one place a tracked block changes.
@@ -116,16 +133,28 @@ object PolicyGateway {
         if (LockTaskUtils.isLifted(kind, key)) return Denial.TemporarilyLifted
         if (blanketMeteredDataHeld(kind)) return Denial.HeldByAutomation
         val record = BlockOwnership.recordFor(kind, key)
+        val profile = (actor as? Actor.Child)?.profileId
         if (blocked) {
             // A block that already has an owner cannot be taken over by making it again, which
             // is what let a profile claim an admin block that had been lifted for a moment
             if (record == null || record.owner == actor) return null
+            // Except for putting back one this profile was allowed to lift, which stays the
+            // owner's either way
+            if (profile != null && record.liftedFor == profile) return null
             return notMine(record.owner)
         }
         // Nothing recorded means nobody tracked created it, so it predates the record and is the
         // admin's; that is the safe reading, since guessing the other way hands a block away
         if (record == null) return Denial.OwnedBy(Actor.Admin)
-        if (record.owner != actor) return notMine(record.owner)
+        if (record.liftedFor != null) {
+            return if (record.liftedFor == profile) null else notMine(record.owner)
+        }
+        if (record.owner != actor) {
+            // The admin may have let this profile lift it. Only the admin's own blocks can be
+            // shared this way: another profile's or an automation's are not the admin's to give
+            val shared = profile != null && profile in record.allowed && record.owner is Actor.Admin
+            return if (shared) null else notMine(record.owner)
+        }
         // The owner is asking. Only a rule that binds the owner itself can still refuse
         return when (val rule = record.release) {
             is ReleaseRule.ByOwner, is ReleaseRule.Automatic -> null
@@ -158,19 +187,22 @@ object PolicyGateway {
 
     /**
      * Sets [key] to [blocked] on behalf of [actor], recording who owns the result.
+     *
+     * [owner] is who the block is recorded as, which is [actor] except when the admin is setting
+     * up a profile: the permission is the admin's, the block is the profile's.
      * @return null when the change was made, otherwise why it was not.
      */
     fun setBlock(
         actor: Actor, kind: BlockKind, key: String, blocked: Boolean,
-        release: ReleaseRule = ReleaseRule.ByOwner
+        release: ReleaseRule = ReleaseRule.ByOwner, owner: Actor = actor
     ): Denial? {
         denialFor(actor, kind, key, blocked)?.let { return it }
+        val record = BlockOwnership.recordFor(kind, key)
         apply(kind, listOf(key), blocked)
         // Confirm against the device: setPackagesSuspended reports what it could not do in its
         // result rather than throwing, and a change that did not happen must not be recorded
         if (BlockOwnership.isBlocked(kind, key) != blocked) return Denial.Failed
-        if (blocked) BlockOwnership.put(kind, key, BlockRecord(actor, release))
-        else BlockOwnership.remove(kind, key)
+        commit(actor, owner, kind, key, blocked, release, record)
         return null
     }
 
@@ -180,7 +212,7 @@ object PolicyGateway {
      */
     fun setBlocks(
         actor: Actor, kind: BlockKind, keys: List<String>, blocked: Boolean,
-        release: ReleaseRule = ReleaseRule.ByOwner
+        release: ReleaseRule = ReleaseRule.ByOwner, owner: Actor = actor
     ): Map<String, Denial> {
         val refused = mutableMapOf<String, Denial>()
         val allowed = keys.filter { key ->
@@ -189,17 +221,106 @@ object PolicyGateway {
             denial == null
         }
         if (allowed.isEmpty()) return refused
+        val records = allowed.associateWith { BlockOwnership.recordFor(kind, it) }
         apply(kind, allowed, blocked)
         allowed.forEach { key ->
             if (BlockOwnership.isBlocked(kind, key) != blocked) {
                 refused[key] = Denial.Failed
-            } else if (blocked) {
-                BlockOwnership.put(kind, key, BlockRecord(actor, release))
             } else {
-                BlockOwnership.remove(kind, key)
+                commit(actor, owner, kind, key, blocked, release, records[key])
             }
         }
         return refused
+    }
+
+    /** Records a change [actor] made, given the [record] the key had before it. */
+    private fun commit(
+        actor: Actor, owner: Actor, kind: BlockKind, key: String, blocked: Boolean,
+        release: ReleaseRule, record: BlockRecord?
+    ) {
+        val profile = (actor as? Actor.Child)?.profileId
+        when {
+            // Putting back a block a profile had lifted by permission: it was never that
+            // profile's, so the owner and the permission stay as they were
+            blocked && record?.liftedFor != null && actor !is Actor.Admin ->
+                BlockOwnership.put(kind, key, record.copy(liftedFor = null))
+            // The admin setting up a profile does not move a block somebody already holds into
+            // that profile; turning it on again only puts it back on
+            blocked && record != null && actor is Actor.Admin && owner != actor ->
+                BlockOwnership.put(kind, key, record.copy(liftedFor = null))
+            // Whoever already owns it keeps the profiles it was shared with
+            blocked -> BlockOwnership.put(
+                kind, key,
+                BlockRecord(owner, release, if (record?.owner == owner) record.allowed else emptySet())
+            )
+            // Lifted by a profile the admin allowed: kept, and put back when that profile stops
+            record != null && profile != null && record.owner != actor ->
+                BlockOwnership.put(kind, key, record.copy(liftedFor = profile))
+            else -> BlockOwnership.remove(kind, key)
+        }
+    }
+
+    /**
+     * Puts on every block of [blocks] as [owner]'s, for a profile becoming active. A key someone
+     * else already holds is left as it is: it is on already, and it stays theirs.
+     * @return the blocks that could not be put on.
+     */
+    internal fun applyStored(owner: Actor, blocks: List<StoredBlock>): List<StoredBlock> {
+        val failed = mutableListOf<StoredBlock>()
+        blocks.groupBy { it.kind }.forEach { (kind, group) ->
+            val todo = group.filter { block ->
+                val record = BlockOwnership.recordFor(kind, block.key)
+                record == null || record.owner == owner
+            }
+            if (todo.isEmpty()) return@forEach
+            try {
+                apply(kind, todo.map { it.key }, true)
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+            todo.forEach { block ->
+                if (BlockOwnership.isBlocked(kind, block.key)) {
+                    BlockOwnership.put(kind, block.key, BlockRecord(owner, block.release))
+                } else {
+                    failed += block
+                }
+            }
+        }
+        return failed
+    }
+
+    /**
+     * Lifts every block [owner] holds and hands them back to be stored, for a profile that stops
+     * being active. A block that does not come off keeps its record, so it is not orphaned as an
+     * unowned block - which would read as the admin's - and is lifted on the next try.
+     */
+    internal fun releaseOwner(owner: Actor): List<StoredBlock> {
+        val owned = BlockOwnership.ownedRecords(owner)
+        owned.groupBy { it.first }.forEach { (kind, group) ->
+            try {
+                apply(kind, group.map { it.second }, false)
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+            group.forEach { (_, key, _) ->
+                if (!BlockOwnership.isBlocked(kind, key)) BlockOwnership.remove(kind, key)
+            }
+        }
+        return owned.map { (kind, key, record) -> StoredBlock(kind, key, record.release) }
+    }
+
+    /** Puts back on every block [profile] had lifted by permission, when it stops being active */
+    internal fun restoreLifted(profile: Int) {
+        BlockOwnership.liftedFor(profile).groupBy { it.first }.forEach { (kind, group) ->
+            try {
+                apply(kind, group.map { it.second }, true)
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+            group.forEach { (_, key, record) ->
+                BlockOwnership.put(kind, key, record.copy(liftedFor = null))
+            }
+        }
     }
 
     /**
@@ -213,12 +334,15 @@ object PolicyGateway {
      *
      * @return the keys that were refused, with the reason for each.
      */
-    fun setWholeList(actor: Actor, kind: BlockKind, keys: List<String>): Map<String, Denial> {
+    fun setWholeList(
+        actor: Actor, kind: BlockKind, keys: List<String>,
+        release: ReleaseRule = ReleaseRule.ByOwner, owner: Actor = actor
+    ): Map<String, Denial> {
         val current = currentList(kind) ?: return keys.associateWith { Denial.Failed }
         val wanted = keys.distinct()
         val refused = mutableMapOf<String, Denial>()
-        refused += setBlocks(actor, kind, wanted - current.toSet(), true)
-        refused += setBlocks(actor, kind, current - wanted.toSet(), false)
+        refused += setBlocks(actor, kind, wanted - current.toSet(), true, release, owner)
+        refused += setBlocks(actor, kind, current - wanted.toSet(), false, release, owner)
         return refused
     }
 

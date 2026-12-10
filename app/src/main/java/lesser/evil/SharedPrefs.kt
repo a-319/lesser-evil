@@ -56,6 +56,14 @@ class SharedPrefs(context: Context) {
     var userOwnedUcd by StringSharedPref("user_owned.user_control_disabled")
     var userOwnedMdd by StringSharedPref("user_owned.metered_data_disabled")
     var userOwnedRestrictions by StringSharedPref("user_owned.user_restrictions")
+    /** The child profiles, as JSON; kept by ProfileManager */
+    var profiles by StringSharedPref("profiles.list")
+    /** The active profile and its timer, as JSON, or null when none is active */
+    var activeProfile by StringSharedPref("profiles.active")
+    /** Scheduled profiles ended early, by id, with when their window closes */
+    var profileScheduleSkips by StringSharedPref("profiles.schedule_skips")
+    /** The midnight that daily app limits were last counted from */
+    var profileLimitDay by LongSharedPref("profiles.limit_day")
     var lockTaskProfiles by StringSharedPref("lock_task.profiles")
     var lockTaskUnsuspendedApps by StringSharedPref("lock_task.unsuspended_apps")
     var lockTaskUnhiddenApps by StringSharedPref("lock_task.unhidden_apps")

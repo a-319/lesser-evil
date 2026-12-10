@@ -147,24 +147,57 @@ class MyViewModel(application: Application): AndroidViewModel(application) {
     val myRepo = getApplication<MyApplication>().myRepo
     val PM = application.packageManager
 
-    /** True when the app was entered as the user profile (without the lock password) */
+    /** True when the app was entered as a child profile rather than with the admin password */
     val restrictedMode = MutableStateFlow(false)
-    /** Which child profile the session belongs to; one profile for now, ready for several */
-    private val childProfile = MutableStateFlow(Actor.Child())
+    /** Which child profile the session belongs to */
+    val sessionProfile = MutableStateFlow(0)
+    /** Whether the session was opened with that profile's password, which some rules ask for */
+    private var sessionVerified = false
 
     /** Who this session acts as. Every policy change is made in this name */
-    val actor: Actor get() = if (restrictedMode.value) childProfile.value else Actor.Admin
+    val actor: Actor get() = if (restrictedMode.value) Actor.Child(sessionProfile.value) else Actor.Admin
+
+    /** What this session proved, for the rules of the active profile */
+    val proof: Proof get() = when {
+        !restrictedMode.value -> Proof.Admin
+        sessionVerified -> Proof.Password(sessionProfile.value)
+        else -> Proof.None
+    }
 
     /** The same identity as a shortcut carries, so a pinned shortcut acts as whoever made it */
     private val actorProfile: Int
         get() = (actor as? Actor.Child)?.profileId ?: ShortcutUtils.ADMIN_PROFILE
 
-    fun enterRestrictedMode() {
+    fun enterRestrictedMode(profile: Int, verified: Boolean) {
+        sessionProfile.value = profile
+        sessionVerified = verified
         restrictedMode.value = true
     }
     fun exitRestrictedMode() {
         restrictedMode.value = false
+        sessionVerified = false
     }
+
+    /**
+     * Whether this is a profile session whose profile is no longer the active one - its time ran
+     * out or someone switched. Acting on would create blocks for a profile that is not on, so the
+     * app asks for a password again instead.
+     */
+    fun sessionStale(): Boolean =
+        restrictedMode.value && ProfileManager.active()?.id != sessionProfile.value
+
+    /**
+     * Who a block made by this session belongs to. The admin, while a profile is active, is
+     * setting that profile up: the block is the profile's, and comes off when it stops.
+     */
+    private val owner: Actor get() {
+        val current = actor
+        if (current !is Actor.Admin) return current
+        return ProfileManager.active()?.let { Actor.Child(it.id) } ?: Actor.Admin
+    }
+    /** A block the admin makes for a profile is not the profile's to lift, unless it is allowed */
+    private val release: ReleaseRule get() =
+        if (actor is Actor.Admin && owner != actor) ReleaseRule.AdminOnly else ReleaseRule.ByOwner
     /** Says out loud why the gateway turned a change down */
     private fun report(denial: PolicyGateway.Denial?) {
         application.popToast(
@@ -180,13 +213,21 @@ class MyViewModel(application: Application): AndroidViewModel(application) {
     }
     /** Sets one block as this session, saying why if it was refused */
     private fun setBlock(kind: BlockKind, key: String, blocked: Boolean): Boolean {
-        val denial = PolicyGateway.setBlock(actor, kind, key, blocked)
+        if (sessionStale()) {
+            application.popToast(R.string.profile_session_ended)
+            return false
+        }
+        val denial = PolicyGateway.setBlock(actor, kind, key, blocked, release, owner)
         report(denial)
         return denial == null
     }
     /** Sets several blocks as this session, saying once why any were refused */
     private fun setBlocks(kind: BlockKind, keys: List<String>, blocked: Boolean) {
-        val refused = PolicyGateway.setBlocks(actor, kind, keys, blocked)
+        if (sessionStale()) {
+            application.popToast(R.string.profile_session_ended)
+            return
+        }
+        val refused = PolicyGateway.setBlocks(actor, kind, keys, blocked, release, owner)
         report(refused.values.firstOrNull())
     }
     /**
@@ -215,6 +256,235 @@ class MyViewModel(application: Application): AndroidViewModel(application) {
             return true
         }
         return false
+    }
+
+    // Profiles
+
+    val profiles = MutableStateFlow(ProfileManager.profiles())
+    val activeProfile = MutableStateFlow(ProfileManager.active())
+    /** Set when a notification asked for the active profile's status, cleared once shown */
+    val showProfileStatus = MutableStateFlow(false)
+
+    fun refreshProfiles() {
+        ProfileManager.refresh(application)
+        profiles.value = ProfileManager.profiles()
+        activeProfile.value = ProfileManager.active()
+    }
+    /** Says why a profile change was turned down, in the words of the rule that did it */
+    private fun report(result: ProfileManager.Result): Boolean {
+        when (result) {
+            ProfileManager.Result.Done -> {}
+            ProfileManager.Result.Busy -> application.popToast(R.string.profile_busy_lock_task)
+            ProfileManager.Result.NoSuchProfile -> application.popToast(R.string.failed)
+            is ProfileManager.Result.NotAllowed -> application.popToast(when (result.rule) {
+                EndRule.AdminOnly -> R.string.profile_end_needs_admin
+                EndRule.ProfilePassword -> R.string.profile_end_needs_password
+                EndRule.NobodyUntilTimeEnds -> R.string.profile_end_needs_time
+                EndRule.Anyone -> R.string.failed
+            })
+        }
+        refreshProfiles()
+        return result == ProfileManager.Result.Done
+    }
+    /** Keeps what the screens show of the active profile current; cheap unless time is up */
+    fun tickProfiles() {
+        val left = ProfileManager.remaining(application)
+        if (left != null && left <= 0) ProfileManager.refresh(application)
+        activeProfile.value = ProfileManager.active()
+    }
+    /**
+     * Opens a session as profile [id], whose password was just entered. With nothing active it
+     * turns the profile on; with another profile active, that one is ended only if its rule lets
+     * this password do so.
+     */
+    fun enterProfileWithPassword(id: Int): Boolean {
+        val current = ProfileManager.active()
+        if (current?.id != id) {
+            val result = ProfileManager.activate(
+                application, id, null, EndAction.NoProfile, ActivationSource.Manual,
+                Proof.Password(id)
+            )
+            if (!report(result)) return false
+        }
+        enterRestrictedMode(id, true)
+        refreshProfiles()
+        return true
+    }
+    fun activateProfile(id: Int, minutes: Int?, endAction: EndAction): Boolean = report(
+        ProfileManager.activate(application, id, minutes, endAction, ActivationSource.Manual, proof)
+    )
+    fun endProfile(): Boolean = report(ProfileManager.end(application, proof))
+    fun addProfileTime(minutes: Int): Boolean =
+        report(ProfileManager.addTime(application, minutes, proof))
+    fun canEndProfile(): Boolean = ProfileManager.canEnd(application, proof)
+    fun canAddProfileTime(): Boolean = ProfileManager.canAddTime(application, proof)
+    fun profileRemaining(): Long? = ProfileManager.remaining(application)
+
+    fun createProfile(name: String, template: ProfileTemplate, copyOf: Int?): Int? {
+        if (adminOnly()) return null
+        val id = ProfileManager.create(name, template, copyOf).id
+        refreshProfiles()
+        return id
+    }
+    fun deleteProfile(id: Int) {
+        if (adminOnly()) return
+        ProfileManager.delete(application, id)
+        refreshProfiles()
+    }
+    fun renameProfile(id: Int, name: String) {
+        if (adminOnly() || name.isBlank()) return
+        ProfileManager.update(id) { it.copy(name = name.trim()) }
+        refreshProfiles()
+    }
+    /** The admin sets any profile's password; a profile session only its own */
+    fun setProfilePassword(id: Int, password: String?): Boolean {
+        if (restrictedMode.value && (id != sessionProfile.value || sessionStale())) {
+            application.popToast(R.string.permission_denied)
+            return false
+        }
+        // Two profiles with one password could not be told apart at the lock screen
+        if (!password.isNullOrEmpty()) {
+            val taken = ProfileManager.profileForPassword(password)
+            if ((taken != null && taken.id != id) || password.hash() == SP.lockPasswordHash) {
+                application.popToast(R.string.password_in_use)
+                return false
+            }
+        }
+        ProfileManager.setPassword(id, password)
+        if (restrictedMode.value) sessionVerified = !password.isNullOrEmpty()
+        refreshProfiles()
+        return true
+    }
+    fun setProfileEndRule(id: Int, rule: EndRule) {
+        if (adminOnly()) return
+        ProfileManager.update(id) { it.copy(endRule = rule) }
+        refreshProfiles()
+    }
+
+    /**
+     * Whether this session may change profile [id]'s schedule and limits in the loosening
+     * direction. The admin may; the profile itself may only tighten them, which is what makes
+     * them useful for limiting oneself.
+     */
+    private fun mayLoosen(id: Int): Boolean = !restrictedMode.value
+    private fun mayTighten(id: Int): Boolean =
+        !restrictedMode.value || (id == sessionProfile.value && !sessionStale())
+
+    fun addScheduleWindow(id: Int, window: ScheduleWindow) {
+        if (!mayTighten(id)) return application.popToast(R.string.permission_denied)
+        ProfileManager.update(id) { it.copy(schedule = it.schedule + window) }
+        refreshProfiles()
+    }
+    fun removeScheduleWindow(id: Int, index: Int) {
+        if (!mayLoosen(id)) return application.popToast(R.string.permission_denied)
+        ProfileManager.update(id) {
+            it.copy(schedule = it.schedule.filterIndexed { i, _ -> i != index })
+        }
+        refreshProfiles()
+    }
+    /** Sets a daily limit in minutes, or removes it with null */
+    fun setAppLimit(id: Int, pkg: String, minutes: Int?) {
+        val old = ProfileManager.profile(id)?.appLimits?.get(pkg)
+        val loosens = minutes == null || (old != null && minutes > old)
+        if (if (loosens) !mayLoosen(id) else !mayTighten(id)) {
+            return application.popToast(R.string.permission_denied)
+        }
+        ProfileManager.update(id) {
+            it.copy(appLimits = if (minutes == null) it.appLimits - pkg else it.appLimits + (pkg to minutes))
+        }
+        // Lifting a limit lifts its suspension; the refresh puts back only what is still over
+        if (loosens && ProfileManager.active()?.id == id) {
+            PolicyGateway.releaseOwner(Actor.Automation("limit:$id"))
+        }
+        refreshProfiles()
+    }
+    fun usageToday(id: Int): Map<String, Long>? = ProfileManager.usageToday(application, id)
+    fun hasUsageAccess(): Boolean = AppUsage.hasAccess(application)
+
+    /** A tracked block with what a screen shows of it */
+    data class BlockEntry(
+        val kind: BlockKind, val key: String, val label: String,
+        /** For a general block: the profiles allowed to lift it. For a profile's: whether it may */
+        val allowed: Set<Int>, val liftable: Boolean
+    )
+
+    private fun blockLabel(kind: BlockKind, key: String): String {
+        val app = { try { getAppInfo(key).label } catch (_: Exception) { key } }
+        fun of(res: Int) = application.getString(res, app())
+        return when (kind) {
+            BlockKind.Hidden -> of(R.string.block_label_hidden)
+            BlockKind.Suspended -> of(R.string.block_label_suspended)
+            BlockKind.UninstallBlocked -> of(R.string.block_label_uninstall)
+            BlockKind.Ucd -> of(R.string.block_label_ucd)
+            BlockKind.Mdd -> of(R.string.block_label_mdd)
+            BlockKind.UserRestriction -> try {
+                application.getString(UserRestrictionsRepository.findRestrictionById(key).name)
+            } catch (_: Exception) { key }
+            BlockKind.DeviceState -> application.getString(when (DeviceState.of(key)) {
+                DeviceState.Camera -> R.string.disable_cam
+                DeviceState.ScreenCapture -> R.string.disable_screen_capture
+                DeviceState.StatusBar -> R.string.disable_status_bar
+                DeviceState.MasterVolume -> R.string.master_mute
+                null -> R.string.unknown
+            })
+        }
+    }
+    /** The admin's general blocks, which apply in every profile */
+    fun generalBlocks(): List<BlockEntry> = BlockOwnership.ownedRecords(Actor.Admin)
+        .map { (kind, key, record) ->
+            BlockEntry(kind, key, blockLabel(kind, key), record.allowed, false)
+        }.sortedBy { it.label }
+    fun profileBlocks(id: Int): List<BlockEntry> = ProfileManager.blocksOf(id).map {
+        BlockEntry(it.kind, it.key, blockLabel(it.kind, it.key), emptySet(),
+            it.release == ReleaseRule.ByOwner)
+    }.sortedBy { it.label }
+    fun setGeneralBlockAllowed(kind: BlockKind, key: String, profile: Int, allowed: Boolean) {
+        if (adminOnly()) return
+        BlockOwnership.updateRecord(kind, key) {
+            it.copy(allowed = if (allowed) it.allowed + profile else it.allowed - profile)
+        }
+    }
+    fun setProfileBlockLiftable(id: Int, kind: BlockKind, key: String, liftable: Boolean) {
+        if (adminOnly()) return
+        ProfileManager.setOwnBlockLiftable(id, kind, key, liftable)
+    }
+
+    fun exportProfiles(uri: Uri) {
+        if (adminOnly()) return
+        try {
+            application.contentResolver.openOutputStream(uri)?.use {
+                it.write(ProfileManager.encodeBackup().toByteArray())
+            }
+            application.showOperationResultToast(true)
+        } catch (e: Exception) {
+            e.printStackTrace()
+            application.showOperationResultToast(false)
+        }
+    }
+    fun importProfiles(uri: Uri) {
+        if (adminOnly()) return
+        val backup = try {
+            application.contentResolver.openInputStream(uri)?.use {
+                ProfileManager.decodeBackup(it.readBytes().decodeToString())
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+            null
+        }
+        if (backup == null) {
+            application.popToast(R.string.backup_unreadable)
+            return
+        }
+        ProfileManager.restore(application, backup)
+        refreshProfiles()
+        application.showOperationResultToast(true)
+    }
+
+    /** Pins a shortcut that turns profile [id] on, for [minutes] or until ended */
+    fun createProfileShortcut(id: Int, minutes: Int?, endAction: EndAction): Boolean {
+        if (adminOnly()) return false
+        val profile = ProfileManager.profile(id) ?: return false
+        return ShortcutUtils.setProfileShortcut(application, profile, minutes, endAction)
     }
 
     val theme = MutableStateFlow(ThemeSettings(SP.materialYou, SP.darkTheme, SP.blackTheme))

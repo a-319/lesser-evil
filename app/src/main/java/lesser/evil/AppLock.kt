@@ -65,7 +65,10 @@ private fun calculateRemainingSeconds(lockoutUntil: Long, now: Long = System.cur
 
 @Composable
 fun AppLockDialog(
-    onSucceed: () -> Unit, onEnterRestricted: (() -> Unit)? = null, onDismiss: () -> Unit
+    onSucceed: () -> Unit, onEnterRestricted: (() -> Unit)? = null,
+    /** A child profile's password was entered; null where only the admin's is accepted */
+    onProfile: ((Int) -> Unit)? = null,
+    onDismiss: () -> Unit
 ) = Dialog(onDismiss, DialogProperties(true, false)) {
     val context = LocalContext.current
     val fm = LocalFocusManager.current
@@ -80,13 +83,14 @@ fun AppLockDialog(
 
     fun unlock() {
         if (isLocked) return
-        if (input.hash() == SP.lockPasswordHash) {
+        val profile = if (onProfile != null) ProfileManager.profileForPassword(input) else null
+        if (input.hash() == SP.lockPasswordHash || profile != null) {
             fm.clearFocus()
             failedAttempts = 0
             lockoutUntil = 0L
             SP.lockPasswordFailedAttempts = 0
             SP.lockPasswordLockoutUntil = 0L
-            onSucceed()
+            if (profile != null) onProfile?.invoke(profile.id) else onSucceed()
         } else {
             isError = true
             failedAttempts += 1

@@ -104,8 +104,14 @@ class MyDhizukuService(context: Context, admin: ComponentName, client: IDhizukuC
         if (actor == null || actor is Actor.Admin || target == null || data == null) {
             return super.onRemoteTransact(target, code, data, reply, flags)
         }
+        // A grant made from a profile acts as whichever profile is active when it is used, the
+        // same way the person holding the device does. With none active, its blocks are its own
+        // and come off only by the same kind of grant
+        val acting = if (actor is Actor.Child) {
+            ProfileManager.active()?.let { Actor.Child(it.id) } ?: Actor.Automation("dhizuku-user")
+        } else actor
         return try {
-            handleForProfile(actor, target, code, data, reply, flags)
+            handleForProfile(acting, target, code, data, reply, flags)
         } catch (e: Exception) {
             e.printStackTrace()
             refuse(reply)

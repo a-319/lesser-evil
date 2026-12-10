@@ -36,6 +36,8 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import android.content.Intent
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -244,6 +246,14 @@ import lesser.evil.dpm.WorkModesScreen
 import lesser.evil.dpm.WorkProfile
 import lesser.evil.dpm.WorkProfileScreen
 import lesser.evil.dpm.dhizukuErrorStatus
+import lesser.evil.dpm.ActiveProfileCard
+import lesser.evil.dpm.GeneralBlockPermissions
+import lesser.evil.dpm.GeneralBlockPermissionsScreen
+import lesser.evil.dpm.ProfileDetail
+import lesser.evil.dpm.ProfileDetailScreen
+import lesser.evil.dpm.ProfilePickerDialog
+import lesser.evil.dpm.Profiles
+import lesser.evil.dpm.ProfilesScreen
 import lesser.evil.ui.NavTransition
 import lesser.evil.ui.theme.OwnDroidTheme
 import kotlinx.serialization.Serializable
@@ -271,31 +281,90 @@ class MainActivity : FragmentActivity() {
         if (Privilege.status.value.activated) {
             LockTaskUtils.restoreStaleTemporaryAppStates(this)
         }
+        if (intent?.getBooleanExtra(ProfileNotifications.EXTRA_SHOW_STATUS, false) == true) {
+            vm.showProfileStatus.value = true
+        }
         setContent {
             var appLockDialog by rememberSaveable { mutableStateOf(false) }
+            var profilePicker by rememberSaveable { mutableStateOf(false) }
             val theme by vm.theme.collectAsStateWithLifecycle()
+            val active by vm.activeProfile.collectAsStateWithLifecycle()
+            val restricted by vm.restrictedMode.collectAsStateWithLifecycle()
+            // A profile session whose profile stopped - its time ran out, or it was switched -
+            // has nothing left to act as, so the app asks who is holding it again
+            LaunchedEffect(active, restricted) {
+                if (vm.sessionStale()) {
+                    vm.exitRestrictedMode()
+                    appLockDialog = true
+                }
+            }
+            LaunchedEffect(Unit) {
+                while (true) {
+                    vm.tickProfiles()
+                    delay(10_000)
+                }
+            }
             OwnDroidTheme(theme) {
                 Home(vm) { appLockDialog = true }
                 if (appLockDialog) {
-                    val restricted by vm.restrictedMode.collectAsStateWithLifecycle()
+                    val activeProfile = active?.let { a -> ProfileManager.profile(a.id) }
+                    // Entering without a password is entering as the active profile, which only
+                    // a profile without a password of its own allows; with none active, it is
+                    // choosing one to turn on, which only ever adds restrictions
+                    val free = !restricted && !SP.lockPasswordHash.isNullOrEmpty() &&
+                            (active == null || activeProfile?.passwordHash == null)
                     AppLockDialog(
                         onSucceed = {
                             vm.exitRestrictedMode()
                             appLockDialog = false
                         },
-                        onEnterRestricted = if (restricted || SP.lockPasswordHash.isNullOrEmpty()) null
-                        else ({
-                            vm.enterRestrictedMode()
-                            appLockDialog = false
+                        onEnterRestricted = if (!free) null else ({
+                            if (active == null) {
+                                profilePicker = true
+                            } else {
+                                vm.enterRestrictedMode(active!!.id, false)
+                                appLockDialog = false
+                            }
                         }),
+                        onProfile = { id ->
+                            if (vm.enterProfileWithPassword(id)) appLockDialog = false
+                        },
                         onDismiss = {
                             if (vm.restrictedMode.value) appLockDialog = false
                             else moveTaskToBack(true)
                         }
                     )
                 }
+                if (profilePicker) {
+                    val profiles by vm.profiles.collectAsStateWithLifecycle()
+                    ProfilePickerDialog(profiles, { profilePicker = false }) { id ->
+                        profilePicker = false
+                        if (vm.activateProfile(id, null, EndAction.NoProfile)) {
+                            if (ProfileManager.profile(id)?.passwordHash == null) {
+                                vm.enterRestrictedMode(id, false)
+                                appLockDialog = false
+                            } else {
+                                context.popToast(R.string.profile_on_enter_its_password)
+                            }
+                        }
+                    }
+                }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra(ProfileNotifications.EXTRA_SHOW_STATUS, false)) {
+            val vm by viewModels<MyViewModel>()
+            vm.showProfileStatus.value = true
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val vm by viewModels<MyViewModel>()
+        vm.refreshProfiles()
     }
 
 }
@@ -342,7 +411,13 @@ fun Home(vm: MyViewModel, onLock: () -> Unit) {
         popEnterTransition = { NavTransition.popEnterTransition },
         popExitTransition = { NavTransition.popExitTransition }
     ) {
-        composable<Home> { HomeScreen(restricted, ::navigate, onLock) }
+        composable<Home> { HomeScreen(vm, restricted, ::navigate, onLock) }
+        composable<Profiles> { ProfilesScreen(vm, ::navigateUp, ::navigate) }
+        composable<ProfileDetail> {
+            ProfileDetailScreen(it.toRoute(), vm, restricted, vm.chosenPackage,
+                ::chooseSinglePackage, ::navigateUp)
+        }
+        composable<GeneralBlockPermissions> { GeneralBlockPermissionsScreen(vm, ::navigateUp) }
         composable<WorkModes> {
             WorkModesScreen(vm, it.toRoute(), ::navigateUp, {
                 navController.navigate(Home) {
@@ -807,7 +882,9 @@ fun Home(vm: MyViewModel, onLock: () -> Unit) {
         }
         composable<RequiredPasswordQuality> { RequiredPasswordQualityScreen(::navigateUp) }
 
-        composable<Settings> { SettingsScreen(restricted, ::navigateUp, ::navigate) }
+        composable<Settings> {
+            SettingsScreen(restricted, vm.sessionProfile.value, ::navigateUp, ::navigate)
+        }
         composable<SettingsOptions> {
             SettingsOptionsScreen(vm::getDisplayDangerousFeatures, vm::getShortcutsEnabled,
                 vm::setDisplayDangerousFeatures, vm::setShortcutsEnabled, ::navigateUp)
@@ -863,7 +940,9 @@ fun Home(vm: MyViewModel, onLock: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun HomeScreen(restricted: Boolean, onNavigate: (Any) -> Unit, onLock: () -> Unit) {
+private fun HomeScreen(
+    vm: MyViewModel, restricted: Boolean, onNavigate: (Any) -> Unit, onLock: () -> Unit
+) {
     val privilege by Privilege.status.collectAsStateWithLifecycle()
     val sb = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     Scaffold(
@@ -893,6 +972,19 @@ private fun HomeScreen(restricted: Boolean, onNavigate: (Any) -> Unit, onLock: (
             .fillMaxSize()
             .padding(it)
             .verticalScroll(rememberScrollState())) {
+            if (privilege.device) {
+                ActiveProfileCard(vm, restricted, onNavigate)
+                if (restricted) {
+                    val session by vm.sessionProfile.collectAsStateWithLifecycle()
+                    HomePageItem(R.string.my_profile, R.drawable.person_fill0) {
+                        onNavigate(ProfileDetail(session))
+                    }
+                } else {
+                    HomePageItem(R.string.profiles, R.drawable.manage_accounts_fill0) {
+                        onNavigate(Profiles)
+                    }
+                }
+            }
             if(privilege.device || privilege.profile) {
                 HomePageItem(R.string.system, R.drawable.android_fill0) { onNavigate(SystemManager) }
                 HomePageItem(R.string.network, R.drawable.wifi_fill0) { onNavigate(Network) }

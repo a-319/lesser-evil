@@ -70,6 +70,45 @@ object BlockOwnership {
     fun ownedBy(actor: Actor, kind: BlockKind): Set<String> =
         records()[kind.name].orEmpty().filterValues { it.owner == actor }.keys
 
+    /** Every record, as kind, key and record, for the screens that list blocks by owner */
+    fun all(): List<Triple<BlockKind, String, BlockRecord>> =
+        records().flatMap { (kindName, forKind) ->
+            val kind = BlockKind.entries.find { it.name == kindName } ?: return@flatMap emptyList()
+            forKind.map { (key, record) -> Triple(kind, key, record) }
+        }
+
+    /** Every block [owner] holds, with its record */
+    fun ownedRecords(owner: Actor): List<Triple<BlockKind, String, BlockRecord>> =
+        all().filter { it.third.owner == owner }
+
+    /** Every block [profile] has lifted by permission */
+    fun liftedFor(profile: Int): List<Triple<BlockKind, String, BlockRecord>> =
+        all().filter { it.third.liftedFor == profile }
+
+    /**
+     * Changes who besides the owner may lift a block, or whether its owner may. Only the admin's
+     * screens call this; it changes no device state, so it is not a gateway operation.
+     */
+    fun updateRecord(kind: BlockKind, key: String, change: (BlockRecord) -> BlockRecord) {
+        val record = recordFor(kind, key) ?: return
+        put(kind, key, change(record))
+    }
+
+    /** Drops every mention of [profile], for a profile that is deleted */
+    fun forgetProfile(profile: Int) {
+        val all = records()
+        // Not replaceAll, which is missing before Android 7
+        all.values.forEach { forKind ->
+            forKind.keys.toList().forEach { key ->
+                val record = forKind.getValue(key)
+                if (profile in record.allowed) {
+                    forKind[key] = record.copy(allowed = record.allowed - profile)
+                }
+            }
+        }
+        save(all)
+    }
+
     internal fun put(kind: BlockKind, key: String, record: BlockRecord) {
         val all = records()
         all.getOrPut(kind.name) { mutableMapOf() }[key] = record

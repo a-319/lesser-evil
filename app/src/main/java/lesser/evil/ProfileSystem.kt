@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build.VERSION
 import android.os.SystemClock
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.core.app.NotificationCompat
 
 /**
@@ -72,6 +73,7 @@ object ProfileNotifications {
         context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
     /** Opens the app on the active profile, where time is added or the profile ended */
+    @OptIn(ExperimentalMaterial3Api::class)
     private fun openStatus(context: Context, request: Int): PendingIntent = PendingIntent.getActivity(
         context, request,
         Intent(context, MainActivity::class.java)

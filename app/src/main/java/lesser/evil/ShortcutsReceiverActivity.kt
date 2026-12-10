@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
+import androidx.compose.material3.ExperimentalMaterial3Api
 import lesser.evil.dpm.UserOperationType
 import lesser.evil.dpm.doUserOperationWithContext
 
@@ -25,6 +26,7 @@ class ShortcutsReceiverActivity : Activity() {
         else Actor.Automation.Shortcut
     }
 
+    @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         try {

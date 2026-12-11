@@ -31,9 +31,21 @@ jobs:
             -project LesserEvil.xcodeproj \
             -scheme LesserEvil \
             -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO \
-            | tee build.log | grep -E "error:|warning: .*deprecated|BUILD (SUCCEEDED|FAILED)" || true
+            | tee build.log | grep -E "error:|warning:|BUILD (SUCCEEDED|FAILED)" || true
           grep -q "BUILD SUCCEEDED" build.log
+      # A project that compiled nothing also "succeeds"; this proves the code was built
+      - name: The app and its extension were compiled
+        run: |
+          app=build/Build/Products/Debug-iphonesimulator/LesserEvil.app
+          compiled=$(grep -oE "SwiftCompile [a-z]+ [a-z0-9_]+ [^ ]+\.swift" build.log | grep -oE "[A-Za-z]+\.swift" | sort -u)
+          echo "Compiled Swift files:"; echo "$compiled"
+          echo "$compiled" | grep -q "Monitor.swift" || { echo "::error::the extension was not compiled"; exit 1; }
+          echo "$compiled" | grep -q "ProfilesView.swift" || { echo "::error::the app was not compiled"; exit 1; }
+          echo "$compiled" | grep -q "Catalog.swift" || { echo "::error::the shared code was not compiled"; exit 1; }
+          ls -la "$app/LesserEvil" "$app/PlugIns/Monitor.appex/Monitor" "$app/texts.json"
+          /usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPointIdentifier" "$app/PlugIns/Monitor.appex/Info.plist"
       - name: Compiler errors
         if: failure()
         run: grep -E "error:" build.log | sort -u | head -80

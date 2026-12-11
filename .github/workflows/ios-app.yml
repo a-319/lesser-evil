@@ -47,12 +47,19 @@ jobs:
           ls -la "$app/LesserEvil" "$app/PlugIns/Monitor.appex/Monitor" "$app/texts.json"
           /usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPointIdentifier" "$app/PlugIns/Monitor.appex/Info.plist"
       # Without the App Intents metadata the Shortcuts action does not exist on the device
+      # Checked in the app itself: Xcode runs the metadata step for every target, and the
+      # extension, which has no App Intents, reports that it skipped it
       - name: The Shortcuts action was registered
         run: |
-          if grep -q "Metadata extraction skipped" build.log; then
-            echo "::error::App Intents metadata was not extracted; the Shortcuts action would be missing"; exit 1
+          app=build/Build/Products/Debug-iphonesimulator/LesserEvil.app
+          grep -n "appintents.*\(warning\|error\)" build.log || true
+          find "$app" -path "*Metadata.appintents*" -print
+          data="$app/Metadata.appintents/extract.actionsdata"
+          if [ ! -f "$data" ] || ! grep -q "ActivateProfileIntent" "$data"; then
+            echo "::error::the app carries no App Intents metadata for ActivateProfileIntent; the Shortcuts action would be missing"
+            exit 1
           fi
-          ls -la build/Build/Products/Debug-iphonesimulator/LesserEvil.app/Metadata.appintents/
+          echo "ActivateProfileIntent is in $data"
       - name: Compiler errors
         if: failure()
         run: grep -E "error:" build.log | sort -u | head -80

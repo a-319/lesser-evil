@@ -46,6 +46,13 @@ jobs:
           echo "$compiled" | grep -q "Catalog.swift" || { echo "::error::the shared code was not compiled"; exit 1; }
           ls -la "$app/LesserEvil" "$app/PlugIns/Monitor.appex/Monitor" "$app/texts.json"
           /usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPointIdentifier" "$app/PlugIns/Monitor.appex/Info.plist"
+      # Without the App Intents metadata the Shortcuts action does not exist on the device
+      - name: The Shortcuts action was registered
+        run: |
+          if grep -q "Metadata extraction skipped" build.log; then
+            echo "::error::App Intents metadata was not extracted; the Shortcuts action would be missing"; exit 1
+          fi
+          ls -la build/Build/Products/Debug-iphonesimulator/LesserEvil.app/Metadata.appintents/
       - name: Compiler errors
         if: failure()
         run: grep -E "error:" build.log | sort -u | head -80

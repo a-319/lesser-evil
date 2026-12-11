@@ -45,6 +45,9 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
     dependencies:
       - target: Monitor
+      # Linked explicitly: without it Xcode skips the App Intents metadata, and the Shortcuts
+      # action ("Turn on a profile") never reaches the system
+      - sdk: AppIntents.framework
   Monitor:
     type: app-extension
     platform: iOS

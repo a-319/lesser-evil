@@ -31,6 +31,8 @@ var uiNames = []string{
 	"create", "close", "activate", "profiles", "profile", "disable_cam", "disable_screen_capture",
 	"disable_status_bar", "master_mute", "user_restriction", "applications", "enter_as_user",
 	"unlock", "my_profile", "manage_profiles", "app_name", "failed", "permission_denied", "minutes_n", "minutes_a_day",
+	// Used by the iPhone app
+	"add_time_not_allowed", "has_app_limits", "daily_app_limits", "daily_app_limits_desc", "password_in_use",
 }
 
 // DeviceStateLabels names the string of each device state, as the app's screens do

@@ -1,0 +1,39 @@
+name: iOS app
+
+# Builds the iPhone app for the simulator, which needs no signing and no entitlement approval
+# from Apple - so every API call is checked by the real compiler on every change. The app
+# bundles the Android app's texts, so a change to them builds it too.
+on:
+  push:
+    paths: ["ios/app/**", "ios/server/texts/data/**", ".github/workflows/ios-app.yml"]
+  pull_request:
+    paths: ["ios/app/**", "ios/server/texts/data/**", ".github/workflows/ios-app.yml"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: ios/app
+    steps:
+      - uses: actions/checkout@v4
+      - name: Xcode version
+        run: xcodebuild -version
+      - name: Generate the Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+      - name: Build for the simulator
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project LesserEvil.xcodeproj \
+            -scheme LesserEvil \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            | tee build.log | grep -E "error:|warning: .*deprecated|BUILD (SUCCEEDED|FAILED)" || true
+          grep -q "BUILD SUCCEEDED" build.log
+      - name: Compiler errors
+        if: failure()
+        run: grep -E "error:" build.log | sort -u | head -80

@@ -108,6 +108,7 @@
     <string name="transfer_ownership_warning">%1$s yetkisi %2$s\'ye devredilecek</string>
 
     <string name="dhizuku_server">Dhizuku Sunucusu</string>
+    <string name="write_secure_settings">WRITE_SECURE_SETTINGS izni</string>
     <string name="request_permission">İzin İste</string>
     <string name="allow">İzin Ver</string>
     <string name="reject">Reddet</string>

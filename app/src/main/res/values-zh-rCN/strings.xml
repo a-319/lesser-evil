@@ -106,6 +106,7 @@
     <string name="transfer_ownership_warning">%1$s 特权将被转移至 %2$s</string>
 
     <string name="dhizuku_server">Dhizuku服务器</string>
+    <string name="write_secure_settings">WRITE_SECURE_SETTINGS 权限</string>
     <string name="request_permission">请求权限</string>
     <string name="allow">允许</string>
     <string name="reject">拒绝</string>

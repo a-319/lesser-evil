@@ -197,6 +197,7 @@
 	<string name="dhizuku">דיזוקו</string>
 	<string name="dhizuku_permission_not_granted">הרשאת דיזוקו לא ניתנה</string>
 	<string name="dhizuku_server">שרת דיזוקו (Dhizuku)</string>
+	<string name="write_secure_settings">הרשאת WRITE_SECURE_SETTINGS</string>
 	<string name="direction">כיוון</string>
 	<string name="disable">השבת</string>
 	<string name="disable_account_management">השבת את ניהול החשבונות</string>

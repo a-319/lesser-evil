@@ -1,5 +1,6 @@
 package lesser.evil
 
+import android.Manifest
 import android.accounts.Account
 import android.annotation.SuppressLint
 import android.app.Application
@@ -44,6 +45,7 @@ import android.os.Build.VERSION
 import android.os.Bundle
 import android.os.HardwarePropertiesManager
 import android.os.Parcelable
+import android.os.Process
 import android.os.UserHandle
 import android.os.UserManager
 import android.telephony.data.ApnSetting
@@ -115,6 +117,8 @@ import lesser.evil.dpm.temperatureTypes
 import com.rosan.dhizuku.api.Dhizuku
 import com.rosan.dhizuku.api.DhizukuRequestPermissionListener
 import com.topjohnwu.superuser.Shell
+import rikka.sui.Sui
+import rikka.shizuku.Shizuku
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
@@ -1755,6 +1759,60 @@ class MyViewModel(application: Application): AndroidViewModel(application) {
                     handlePrivilegeChange(application)
                 }
                 callback(result.isSuccess, output)
+            } else {
+                callback(false, application.getString(R.string.permission_denied))
+            }
+        }
+    }
+    fun hasWriteSecureSettings(): Boolean {
+        return application.checkPermission(
+            Manifest.permission.WRITE_SECURE_SETTINGS, Process.myPid(), Process.myUid()
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+    fun getGrantWriteSecureSettingsCommand(): String {
+        // pm grants to the primary user unless told otherwise. A user id is the uid divided by 100000
+        val userId = Process.myUid() / 100000
+        val userOption = if (userId == 0) "" else "--user $userId "
+        return "pm grant $userOption${application.packageName} " +
+                Manifest.permission.WRITE_SECURE_SETTINGS
+    }
+    fun grantWriteSecureSettingsByShizuku(callback: (Boolean, String?) -> Unit) {
+        if (adminOnly()) {
+            callback(false, null)
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            // Without a running server useShizuku never calls back
+            Sui.init(application.packageName)
+            if (!Shizuku.pingBinder()) {
+                callback(false, null)
+                return@launch
+            }
+            useShizuku(application) { service ->
+                try {
+                    val result = IUserService.Stub.asInterface(service)
+                        .execute(getGrantWriteSecureSettingsCommand())
+                    val output = result?.let {
+                        it.getString("output") + "\n" + it.getString("error")
+                    }
+                    callback(hasWriteSecureSettings(), output)
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                    callback(false, null)
+                }
+            }
+        }
+    }
+    fun grantWriteSecureSettingsByRoot(callback: (Boolean, String?) -> Unit) {
+        if (adminOnly()) {
+            callback(false, null)
+            return
+        }
+        Shell.getShell { shell ->
+            if (shell.isRoot) {
+                val result = Shell.cmd(getGrantWriteSecureSettingsCommand()).exec()
+                val output = result.out.joinToString("\n") + "\n" + result.err.joinToString("\n")
+                callback(hasWriteSecureSettings(), output)
             } else {
                 callback(false, application.getString(R.string.permission_denied))
             }

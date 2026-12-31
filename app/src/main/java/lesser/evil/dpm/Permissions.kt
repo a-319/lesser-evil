@@ -79,6 +79,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import lesser.evil.Actor
 import lesser.evil.AppInfo
@@ -120,10 +121,17 @@ fun WorkModesScreen(
     onDeactivate: () -> Unit, onNavigate: (Any) -> Unit
 ) {
     val privilege by Privilege.status.collectAsStateWithLifecycle()
-    /** 0: none, 1: device owner, 2: circular progress indicator, 3: result, 4: deactivate, 5: command */
+    /** 0: none, 1: device owner, 2: circular progress indicator, 3: result, 4: deactivate, 5: command,
+     *  6: write secure settings, 7: its command */
     var dialog by rememberSaveable { mutableIntStateOf(0) }
     var operationSucceed by rememberSaveable { mutableStateOf(false) }
     var resultText by rememberSaveable { mutableStateOf("") }
+    var secureSettingsGranted by remember { mutableStateOf(vm.hasWriteSecureSettings()) }
+    // ADB can grant it while the app is in the background
+    LifecycleResumeEffect(Unit) {
+        secureSettingsGranted = vm.hasWriteSecureSettings()
+        onPauseOrDispose {}
+    }
     LaunchedEffect(privilege) {
         if (!params.canNavigateUp && privilege.device) {
             delay(1000)
@@ -192,6 +200,7 @@ fun WorkModesScreen(
         fun handleResult(succeeded: Boolean, output: String?) {
             operationSucceed = succeeded
             resultText = output ?: ""
+            secureSettingsGranted = vm.hasWriteSecureSettings()
             dialog = 3
         }
         Column(Modifier.fillMaxSize().padding(paddingValues)) {
@@ -232,6 +241,13 @@ fun WorkModesScreen(
                 Text(stringResource(R.string.dhizuku_server), style = typography.titleLarge)
             }
 
+            // Not on the first launch, where a success here would pass for an activation
+            if (params.canNavigateUp) {
+                WorkingModeItem(R.string.write_secure_settings, secureSettingsGranted) {
+                    if (!secureSettingsGranted) dialog = 6
+                }
+            }
+
             Column(Modifier.padding(HorizontalPadding, 20.dp)) {
                 Row(Modifier.padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Outlined.Warning, null, Modifier.padding(end = 4.dp), colorScheme.error)
@@ -266,6 +282,32 @@ fun WorkModesScreen(
                         vm.activateDoByDhizuku(::handleResult)
                     }, Modifier.padding(end = 8.dp)) {
                         Text(stringResource(R.string.dhizuku))
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton({ dialog = 0 }) { Text(stringResource(R.string.cancel)) }
+            },
+            onDismissRequest = { dialog = 0 }
+        )
+        if(dialog == 6) AlertDialog(
+            title = { Text(stringResource(R.string.activate_method)) },
+            text = {
+                FlowRow(Modifier.fillMaxWidth()) {
+                    Button({ dialog = 7 }, Modifier.padding(end = 8.dp)) {
+                        Text(stringResource(R.string.adb_command))
+                    }
+                    Button({
+                        dialog = 2
+                        vm.grantWriteSecureSettingsByShizuku(::handleResult)
+                    }, Modifier.padding(end = 8.dp)) {
+                        Text(stringResource(R.string.shizuku))
+                    }
+                    Button({
+                        dialog = 2
+                        vm.grantWriteSecureSettingsByRoot(::handleResult)
+                    }, Modifier.padding(end = 8.dp)) {
+                        Text("Root")
                     }
                 }
             },
@@ -330,10 +372,13 @@ fun WorkModesScreen(
             },
             onDismissRequest = { dialog = 0 }
         )
-        if(dialog == 5) AlertDialog(
+        if(dialog == 5 || dialog == 7) AlertDialog(
             text = {
                 SelectionContainer {
-                    Text(ACTIVATE_DEVICE_OWNER_COMMAND)
+                    Text(
+                        if (dialog == 5) ACTIVATE_DEVICE_OWNER_COMMAND
+                        else vm.getGrantWriteSecureSettingsCommand()
+                    )
                 }
             },
             confirmButton = {
